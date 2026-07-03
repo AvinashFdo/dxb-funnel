@@ -493,24 +493,21 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                           const display = calcValue === null ? '-'
                             : stage.name === 'Variance' ? `${calcValue}%`
                             : calcValue;
-                          if (!editMode || appUser?.role !== 'admin') {
-                            return (
-                              <td key={stage.name} style={{ textAlign: 'center' }}>
-                                <span style={{
-                                  fontFamily: 'var(--mono)', fontWeight: 600, fontSize: 12,
-                                  color: stage.name === 'Variance'
-                                    ? (calcValue === null ? 'var(--text3)'
-                                      : Number(calcValue) < 0 ? 'var(--red)'
-                                      : Number(calcValue) > 20 ? 'var(--amber)'
-                                      : 'var(--green)')
-                                    : 'var(--text)',
-                                }}>
-                                  {display}
-                                </span>
-                              </td>
-                            );
-                          }
-                          // Admin edit mode: fall through to normal stepper
+                          return (
+                            <td key={stage.name} style={{ textAlign: 'center' }}>
+                              <span style={{
+                                fontFamily: 'var(--mono)', fontWeight: 600, fontSize: 12,
+                                color: stage.name === 'Variance'
+                                  ? (calcValue === null ? 'var(--text3)'
+                                    : Number(calcValue) < 0 ? 'var(--red)'
+                                    : Number(calcValue) > 20 ? 'var(--amber)'
+                                    : 'var(--green)')
+                                  : 'var(--text)',
+                              }}>
+                                {display}
+                              </span>
+                            </td>
+                          );
                         }
 
                         if (stage.name === 'Target') {
