@@ -8,7 +8,9 @@ export default function SubBar({ currentPage, onNavigate, appUser, intake, onExp
 
   const { month, year, setMonth, setYear } = intake;
   const CY = new Date().getFullYear();
-  const YEARS = [CY - 1, CY, CY + 1];
+  const START_YEAR = 2026;
+  const YEARS = [];
+  for (let y = START_YEAR; y <= CY + 1; y++) YEARS.push(y);
 
   const tabs = [
     { id: 'entry',     label: 'My Entry' },

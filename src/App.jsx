@@ -2,7 +2,7 @@
 import { useMsal, useIsAuthenticated, MsalProvider } from '@azure/msal-react';
 import { InteractionStatus, PublicClientApplication } from '@azure/msal-browser';
 import { msalConfig } from './auth/authConfig';
-import { getUsers, getStages, getCourses, getTargets } from './api';
+import { getUsers, getStages, getCourses, getTargets, getSetting } from './api';
 import { STAGES as DEFAULT_STAGES, ADMIN_EMAILS } from './constants';
 import { useIsMobile } from './hooks/useIsMobile';
 
@@ -56,18 +56,26 @@ function App() {
     window.history.pushState({ page: pageId }, '', '/');
     setCurrentPage(pageId);
   };
-  const [month, setMonth] = useState(() => {
-    const m = new Date().getMonth(); // 0-based
-    if (m < 4)  return 'Feb';
-    if (m < 8)  return 'Jun';
-    return 'Oct';
-  });
+  const [month, setMonth] = useState('Jun');
   const [year, setYear] = useState(new Date().getFullYear());
 
   // ── Push initial history entry when appUser is first loaded ──────────────
   useEffect(() => {
     if (!appUser) return;
     window.history.pushState({ page: 'entry' }, '', '/');
+  }, [appUser]);
+
+  // ── Load current intake setting after appUser is known ───────────────────
+  useEffect(() => {
+    if (!appUser) return;
+    getSetting('current-intake')
+      .then(res => {
+        if (res?.value) {
+          setMonth(res.value.month || 'Jun');
+          setYear(res.value.year || new Date().getFullYear());
+        }
+      })
+      .catch(() => {});
   }, [appUser]);
 
   // ── Browser back/forward button handling ─────────────────────────────────

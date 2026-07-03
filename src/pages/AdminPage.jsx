@@ -31,6 +31,8 @@ export default function AdminPage({ appUser, courses }) {
   const [msg, setMsg]                       = useState(null);
   const [remindersEnabled, setRemindersEnabled] = useState(true);
   const [remindersLoading, setRemindersLoading] = useState(true);
+  const [currentIntake, setCurrentIntake] = useState({ month: 'Jun', year: new Date().getFullYear() });
+  const [intakeSettingLoading, setIntakeSettingLoading] = useState(true);
 
   const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
     acc[pillar] = (courses || [])
@@ -68,6 +70,13 @@ export default function AdminPage({ appUser, courses }) {
       .finally(() => setRemindersLoading(false));
   }, []);
 
+  useEffect(() => {
+    getSetting('current-intake')
+      .then(res => { if (res?.value) setCurrentIntake(res.value); })
+      .catch(() => {})
+      .finally(() => setIntakeSettingLoading(false));
+  }, []);
+
   const handleRemindersToggle = async (enabled) => {
     setRemindersEnabled(enabled);
     try {
@@ -76,6 +85,17 @@ export default function AdminPage({ appUser, courses }) {
     } catch {
       setRemindersEnabled(!enabled);
       flash('error', 'Failed to update setting');
+    }
+  };
+
+  const handleIntakeChange = async (month, year) => {
+    const newIntake = { month, year };
+    setCurrentIntake(newIntake);
+    try {
+      await putSetting('current-intake', newIntake);
+      flash('success', `Current intake set to ${month} ${year}`);
+    } catch {
+      flash('error', 'Failed to update current intake');
     }
   };
 
@@ -223,6 +243,74 @@ export default function AdminPage({ appUser, courses }) {
                   }} />
                 </div>
               </label>
+            )}
+          </div>
+
+          <hr className="divider" />
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+            <div style={{ minWidth: 160 }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)', marginBottom: 2 }}>
+                Current Intake Period
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text2)' }}>
+                Default intake shown to all users on login
+              </div>
+            </div>
+            {intakeSettingLoading ? (
+              <span style={{ fontSize: 12, color: 'var(--text3)' }}>Loading…</span>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {['Feb', 'Jun', 'Oct'].map(m => (
+                  <button
+                    key={m}
+                    onClick={() => handleIntakeChange(m, currentIntake.year)}
+                    style={{
+                      padding: '4px 12px',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      fontFamily: 'var(--font)',
+                      borderRadius: 100,
+                      border: currentIntake.month === m ? 'none' : '1px solid var(--border2)',
+                      background: currentIntake.month === m ? 'var(--accent)' : 'transparent',
+                      color: currentIntake.month === m ? '#fff' : 'var(--text2)',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s',
+                    }}
+                  >
+                    {m}
+                  </button>
+                ))}
+                <select
+                  value={currentIntake.year}
+                  onChange={e => handleIntakeChange(currentIntake.month, Number(e.target.value))}
+                  style={{
+                    width: 80,
+                    padding: '4px 8px',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    fontFamily: 'var(--font)',
+                    borderRadius: 100,
+                    border: '1px solid var(--border2)',
+                    background: 'transparent',
+                    color: 'var(--text2)',
+                    cursor: 'pointer',
+                    textAlign: 'center',
+                    appearance: 'none',
+                    backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E\")",
+                    backgroundRepeat: 'no-repeat',
+                    backgroundPosition: 'right 8px center',
+                    paddingRight: 24,
+                  }}
+                >
+                  {(() => {
+                    const CY = new Date().getFullYear();
+                    const opts = [];
+                    for (let y = 2026; y <= CY + 1; y++) opts.push(y);
+                    return opts.map(y => <option key={y} value={y}>{y}</option>);
+                  })()}
+                </select>
+              </div>
             )}
           </div>
         </div>
