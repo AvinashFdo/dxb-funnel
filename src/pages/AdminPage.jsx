@@ -1,0 +1,533 @@
+﻿import { useState, useEffect } from 'react';
+import { PILLAR_LIST, PILLAR_COLORS } from '../constants';
+import { getUsers, addUser, updateUser, deleteUser, getSetting, putSetting } from '../api';
+import { useIsMobile } from '../hooks/useIsMobile';
+
+const AVATAR_PALETTE = ['#0C4A6E', '#2E6FA3', '#C2622D', '#3A7D5B', '#7C3AED', '#BE185D'];
+
+function getInitials(name) {
+  const parts = (name || '?').trim().split(/\s+/);
+  return parts.length === 1
+    ? parts[0][0].toUpperCase()
+    : (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function avatarColor(name) {
+  let h = 0;
+  for (const c of (name || '')) h = (h * 31 + c.charCodeAt(0)) & 0xffff;
+  return AVATAR_PALETTE[h % AVATAR_PALETTE.length];
+}
+
+const EMPTY_FORM = { name: '', emailPrefix: '', role: 'user', courses: [] };
+
+export default function AdminPage({ appUser, courses }) {
+  const isMobile = useIsMobile();
+  const [users, setUsers]                   = useState([]);
+  const [loading, setLoading]               = useState(true);
+  const [showAdd, setShowAdd]               = useState(false);
+  const [editEmail, setEdit]                = useState(null);
+  const [editForm, setEditForm]             = useState({});
+  const [addForm, setAddForm]               = useState(EMPTY_FORM);
+  const [msg, setMsg]                       = useState(null);
+  const [remindersEnabled, setRemindersEnabled] = useState(true);
+  const [remindersLoading, setRemindersLoading] = useState(true);
+
+  const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
+    acc[pillar] = (courses || [])
+      .filter(c => c.pillar === pillar && c.active !== false)
+      .sort((a, b) => a.order - b.order);
+    return acc;
+  }, {});
+
+  const flash = (type, text) => {
+    setMsg({ type, text });
+    setTimeout(() => setMsg(null), 3000);
+  };
+
+  const load = () => {
+    setLoading(true);
+    getUsers()
+      .then(setUsers)
+      .catch(() => flash('error', 'Failed to load users'))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    getUsers()
+      .then(setUsers)
+      .catch(() => flash('error', 'Failed to load users'))
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    getSetting('email-reminders')
+      .then(res => {
+        setRemindersEnabled(res === null ? true : res.value !== false);
+      })
+      .catch(() => setRemindersEnabled(true))
+      .finally(() => setRemindersLoading(false));
+  }, []);
+
+  const handleRemindersToggle = async (enabled) => {
+    setRemindersEnabled(enabled);
+    try {
+      await putSetting('email-reminders', enabled);
+      flash('success', `Email reminders ${enabled ? 'enabled' : 'disabled'}`);
+    } catch {
+      setRemindersEnabled(!enabled);
+      flash('error', 'Failed to update setting');
+    }
+  };
+
+  // ── Add user ────────────────────────────────────────────────────────────────
+  const handleAdd = async () => {
+    const { name, emailPrefix, role, courses: selectedCourses } = addForm;
+    if (!name.trim() || !emailPrefix.trim()) return flash('error', 'Name and email are required');
+    if (role !== 'admin' && selectedCourses.length === 0) return flash('error', 'Select at least one course');
+    const email = `${emailPrefix.trim().toLowerCase()}@nexteducationgroup.com`;
+    if (users.find(u => u.email === email)) return flash('error', 'User already exists');
+    try {
+      await addUser({ name: name.trim(), email, role, courses: selectedCourses, disabled: false });
+      flash('success', `${name} added`);
+      setAddForm(EMPTY_FORM);
+      setShowAdd(false);
+      load();
+    } catch { flash('error', 'Failed to add user'); }
+  };
+
+  // ── Edit user ───────────────────────────────────────────────────────────────
+  const startEdit = (u) => {
+    setEdit(u.email);
+    setEditForm({
+      emailPrefix: u.email.replace('@nexteducationgroup.com', ''),
+      name: u.name,
+      role: u.role,
+      courses: u.courses || [],
+      disabled: !!u.disabled,
+    });
+  };
+
+  const handleUpdate = async () => {
+    try {
+      const { emailPrefix, ...rest } = editForm;
+      const newEmail = (emailPrefix || '').trim().toLowerCase() + '@nexteducationgroup.com';
+      const payload = { ...rest };
+      if (newEmail !== editEmail) payload.email = newEmail;
+      await updateUser(editEmail, payload);
+      flash('success', 'User updated');
+      setEdit(null);
+      load();
+    } catch { flash('error', 'Failed to update user'); }
+  };
+
+  // ── Delete user ─────────────────────────────────────────────────────────────
+  const handleDelete = async (email) => {
+    if (!confirm(`Remove ${email}?`)) return;
+    try {
+      await deleteUser(email);
+      flash('success', 'User removed');
+      load();
+    } catch { flash('error', 'Failed to remove user'); }
+  };
+
+  // ── Toggle disable ──────────────────────────────────────────────────────────
+  const handleToggleDisable = async (u) => {
+    try {
+      await updateUser(u.email, { disabled: !u.disabled });
+      flash('success', u.disabled ? 'User enabled' : 'User disabled');
+      load();
+    } catch { flash('error', 'Failed to update user'); }
+  };
+
+  if (loading) {
+    return (
+      <div className="page-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 300 }}>
+        <div style={{ color: 'var(--text3)', fontSize: 13 }}><span className="spin">⟳</span> Loading…</div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="page-header">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div>
+            <div className="page-title">User Management</div>
+            <div className="page-subtitle">
+              Authorised staff who can sign in to the DXB Funnel
+            </div>
+          </div>
+          <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
+            + Add User
+          </button>
+        </div>
+      </div>
+
+      <div className="page-body" style={{ padding: isMobile ? '16px' : undefined }}>
+        <div className="card" style={{ marginBottom: 20, padding: '16px 20px' }}>
+          <div style={{
+            display: 'flex', alignItems: 'center',
+            justifyContent: 'space-between',
+          }}>
+            <div>
+              <div style={{
+                fontSize: 13, fontWeight: 700, color: 'var(--text)',
+                marginBottom: 2,
+              }}>
+                Daily Email Reminders
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text2)' }}>
+                BD team receive a reminder at 4:30pm if they have not
+                updated their funnel data that day (Tue-Sat)
+              </div>
+            </div>
+            {remindersLoading ? (
+              <span style={{ fontSize: 12, color: 'var(--text3)' }}>
+                Loading…
+              </span>
+            ) : (
+              <label style={{
+                display: 'flex', alignItems: 'center',
+                gap: 8, cursor: 'pointer',
+              }}>
+                <span style={{
+                  fontSize: 12, fontWeight: 600,
+                  color: remindersEnabled ? 'var(--green)' : 'var(--text3)',
+                  textTransform: 'uppercase', letterSpacing: '0.5px',
+                }}>
+                  {remindersEnabled ? 'On' : 'Off'}
+                </span>
+                <div style={{ position: 'relative', width: 36, height: 20 }}>
+                  <input
+                    type="checkbox"
+                    checked={remindersEnabled}
+                    onChange={e => handleRemindersToggle(e.target.checked)}
+                    style={{ opacity: 0, width: 0, height: 0, position: 'absolute' }}
+                  />
+                  <span style={{
+                    position: 'absolute', inset: 0,
+                    background: remindersEnabled ? 'var(--green)' : 'var(--border2)',
+                    borderRadius: 10,
+                    transition: 'background 0.2s',
+                    cursor: 'pointer',
+                  }} />
+                  <span style={{
+                    position: 'absolute',
+                    width: 16, height: 16,
+                    background: 'white',
+                    borderRadius: '50%',
+                    top: 2,
+                    left: remindersEnabled ? 18 : 2,
+                    transition: 'left 0.2s',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }} />
+                </div>
+              </label>
+            )}
+          </div>
+        </div>
+
+        <div className="user-list">
+          {users.map(u => {
+            const isMe      = u.email === appUser?.email;
+            const isEditing = editEmail === u.email;
+            const courseCount = u.courses?.length || 0;
+            const pillarCount = [...new Set(
+              (u.courses || [])
+                .map(id => (courses || []).find(c => c.id === id)?.pillar)
+                .filter(Boolean)
+            )].length;
+
+            return (
+              <div key={u.email} className="user-card" style={{ opacity: u.disabled ? 0.6 : 1, flexWrap: isMobile ? 'wrap' : 'nowrap' }}>
+                {/* Avatar */}
+                <div style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: '50%',
+                  background: avatarColor(u.name),
+                  color: '#fff',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                  userSelect: 'none',
+                }}>
+                  {getInitials(u.name)}
+                </div>
+
+                {/* Info / Edit form */}
+                <div className="user-card-info">
+                  {isEditing ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      <div className="form-group" style={{ marginBottom: 8 }}>
+                        <label className="form-label">Email</label>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <input
+                            className="form-input"
+                            style={{ flex: 1 }}
+                            value={editForm.emailPrefix || ''}
+                            onChange={e => setEditForm(f => ({ ...f, emailPrefix: e.target.value }))}
+                            placeholder="email.prefix"
+                          />
+                          <span style={{ color: 'var(--text3)', fontSize: 12, whiteSpace: 'nowrap' }}>
+                            @nexteducationgroup.com
+                          </span>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <input
+                          className="form-input"
+                          style={{ flex: 1 }}
+                          value={editForm.name}
+                          onChange={e => setEditForm(f => ({ ...f, name: e.target.value }))}
+                          placeholder="Full name"
+                        />
+                        <select
+                          className="form-select"
+                          style={{ width: 120 }}
+                          value={editForm.role}
+                          onChange={e => setEditForm(f => ({ ...f, role: e.target.value }))}
+                        >
+                          <option value="user">User</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </div>
+                      {editForm.role !== 'admin' && (
+                        <div>
+                          <div className="form-label">Course Access</div>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
+                            {PILLAR_LIST.map(pillar => {
+                              const pillarCourses = coursesByPillar[pillar] || [];
+                              const allSelected = pillarCourses.length > 0 &&
+                                pillarCourses.every(c => editForm.courses?.includes(c.id));
+                              return (
+                                <div key={pillar} style={{
+                                  border: '1px solid var(--border)',
+                                  borderRadius: 8,
+                                  padding: '10px 12px',
+                                  background: 'var(--surface2)',
+                                }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', flex: 1 }}>
+                                      <input
+                                        type="checkbox"
+                                        checked={allSelected}
+                                        onChange={e => setEditForm(f => ({
+                                          ...f,
+                                          courses: e.target.checked
+                                            ? [...new Set([...(f.courses || []), ...pillarCourses.map(c => c.id)])]
+                                            : (f.courses || []).filter(id => !pillarCourses.some(c => c.id === id)),
+                                        }))}
+                                      />
+                                      <span style={{ fontSize: 11, fontWeight: 700, color: PILLAR_COLORS[pillar], textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                                        {pillar}
+                                      </span>
+                                    </label>
+                                  </div>
+                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px' }}>
+                                    {pillarCourses.map(course => (
+                                      <label key={course.id} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, color: 'var(--text2)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                                        <input
+                                          type="checkbox"
+                                          checked={editForm.courses?.includes(course.id) || false}
+                                          onChange={e => setEditForm(f => ({
+                                            ...f,
+                                            courses: e.target.checked
+                                              ? [...(f.courses || []), course.id]
+                                              : (f.courses || []).filter(id => id !== course.id),
+                                          }))}
+                                        />
+                                        {course.name}
+                                      </label>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="user-card-name">
+                        {u.name}
+                        {isMe && <span className="badge badge-blue" style={{ marginLeft: 8 }}>You</span>}
+                        {u.disabled && <span className="badge badge-gray" style={{ marginLeft: 8 }}>Disabled</span>}
+                      </div>
+                      <div className="user-card-email">{u.email}</div>
+                      <div className="user-card-pillars">
+                        {u.role === 'admin' ? (
+                          <span className="badge badge-blue">Full Access</span>
+                        ) : (
+                          <span className="badge badge-gray">
+                            {courseCount} course{courseCount !== 1 ? 's' : ''}{pillarCount > 0 ? ` across ${pillarCount} pillar${pillarCount !== 1 ? 's' : ''}` : ''}
+                          </span>
+                        )}
+                        <span className="badge badge-gray" style={{ marginLeft: 4 }}>
+                          {u.role}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Actions */}
+                <div className="user-card-actions" style={{ flexShrink: 0 }}>
+                  {isEditing ? (
+                    <>
+                      <button className="btn btn-primary btn-sm" onClick={handleUpdate}>Save</button>
+                      <button className="btn btn-secondary btn-sm" onClick={() => setEdit(null)}>Cancel</button>
+                    </>
+                  ) : (
+                    <>
+                      <button className="btn btn-secondary btn-sm" onClick={() => startEdit(u)}>Edit</button>
+                      {!isMe && (
+                        <>
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => handleToggleDisable(u)}
+                          >
+                            {u.disabled ? 'Enable' : 'Disable'}
+                          </button>
+                          <button className="btn btn-danger btn-sm" onClick={() => handleDelete(u.email)}>
+                            Remove
+                          </button>
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {users.length === 0 && (
+          <div className="empty-state">
+            <div className="empty-state-icon">👥</div>
+            <div className="empty-state-text">No users yet. Add one above.</div>
+          </div>
+        )}
+      </div>
+
+      {/* Add user modal */}
+      {showAdd && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setShowAdd(false)}>
+          <div className="modal">
+            <div className="modal-header">
+              <span className="modal-title">Add User</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setShowAdd(false)}>✕</button>
+            </div>
+            <div className="modal-body">
+              <div className="form-group">
+                <label className="form-label">Full Name</label>
+                <input
+                  className="form-input"
+                  value={addForm.name}
+                  onChange={e => setAddForm(f => ({ ...f, name: e.target.value }))}
+                  placeholder="e.g. John Smith"
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Email</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <input
+                    className="form-input"
+                    value={addForm.emailPrefix}
+                    onChange={e => setAddForm(f => ({ ...f, emailPrefix: e.target.value }))}
+                    placeholder="john.smith"
+                    style={{ flex: 1 }}
+                  />
+                  <span style={{ color: 'var(--text3)', fontSize: 12, whiteSpace: 'nowrap' }}>
+                    @nexteducationgroup.com
+                  </span>
+                </div>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Role</label>
+                <select
+                  className="form-select"
+                  value={addForm.role}
+                  onChange={e => setAddForm(f => ({ ...f, role: e.target.value }))}
+                >
+                  <option value="user">User</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </div>
+              {addForm.role !== 'admin' && (
+                <div className="form-group">
+                  <label className="form-label">Course Access</label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
+                    {PILLAR_LIST.map(pillar => {
+                      const pillarCourses = coursesByPillar[pillar] || [];
+                      const allSelected = pillarCourses.length > 0 &&
+                        pillarCourses.every(c => addForm.courses?.includes(c.id));
+                      return (
+                        <div key={pillar} style={{
+                          border: '1px solid var(--border)',
+                          borderRadius: 8,
+                          padding: '10px 12px',
+                          background: 'var(--surface2)',
+                        }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', flex: 1 }}>
+                              <input
+                                type="checkbox"
+                                checked={allSelected}
+                                onChange={e => setAddForm(f => ({
+                                  ...f,
+                                  courses: e.target.checked
+                                    ? [...new Set([...(f.courses || []), ...pillarCourses.map(c => c.id)])]
+                                    : (f.courses || []).filter(id => !pillarCourses.some(c => c.id === id)),
+                                }))}
+                              />
+                              <span style={{ fontSize: 11, fontWeight: 700, color: PILLAR_COLORS[pillar], textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                                {pillar}
+                              </span>
+                            </label>
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px' }}>
+                            {pillarCourses.map(course => (
+                              <label key={course.id} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, color: 'var(--text2)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={addForm.courses?.includes(course.id) || false}
+                                  onChange={e => setAddForm(f => ({
+                                    ...f,
+                                    courses: e.target.checked
+                                      ? [...(f.courses || []), course.id]
+                                      : (f.courses || []).filter(id => id !== course.id),
+                                  }))}
+                                />
+                                {course.name}
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" onClick={() => setShowAdd(false)}>Cancel</button>
+              <button className="btn btn-primary" onClick={handleAdd}>Add User</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast */}
+      {msg && (
+        <div className={`toast toast-${msg.type === 'error' ? 'error' : 'success'}`}>
+          {msg.text}
+        </div>
+      )}
+    </>
+  );
+}

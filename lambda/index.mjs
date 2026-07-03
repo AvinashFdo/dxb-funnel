@@ -1,0 +1,544 @@
+﻿import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import {
+  DynamoDBDocumentClient,
+  GetCommand,
+  PutCommand,
+  DeleteCommand,
+  ScanCommand,
+} from '@aws-sdk/lib-dynamodb';
+
+const client = new DynamoDBClient({});
+const ddb    = DynamoDBDocumentClient.from(client);
+
+const USERS_TABLE   = process.env.USERS_TABLE   || 'funnel-users';
+const DATA_TABLE    = process.env.DATA_TABLE    || 'dxb-funnel';
+const STAGES_TABLE  = process.env.STAGES_TABLE  || 'funnel-stages';
+const COURSES_TABLE  = process.env.COURSES_TABLE  || 'funnel-courses';
+const TARGETS_TABLE  = process.env.TARGETS_TABLE  || 'funnel-targets';
+
+const MAIL_SENDER        = process.env.MAIL_SENDER;
+const AZURE_TENANT_ID    = process.env.AZURE_TENANT_ID;
+const AZURE_CLIENT_ID    = process.env.AZURE_CLIENT_ID;
+const AZURE_CLIENT_SECRET = process.env.AZURE_CLIENT_SECRET;
+
+const headers = {
+  'Content-Type': 'application/json',
+  'Access-Control-Allow-Origin':  '*',
+  'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+  'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
+};
+
+const ok  = (body)         => ({ statusCode: 200,  headers, body: JSON.stringify(body) });
+const err = (code, msg)    => ({ statusCode: code, headers, body: JSON.stringify({ error: msg }) });
+
+// ── Router ────────────────────────────────────────────────────────────────────
+export const handler = async (event) => {
+  const method = event.httpMethod || event.requestContext?.http?.method;
+  const path   = event.path || event.rawPath;
+
+  // EventBridge scheduled task
+  if (event.task === 'sendReminders') {
+    try {
+      await sendReminders();
+    } catch (e) {
+      console.error('sendReminders failed:', e);
+    }
+    return { success: true };
+  }
+
+  // CORS preflight
+  if (method === 'OPTIONS') return { statusCode: 200, headers, body: '' };
+
+  try {
+    // ── Users ─────────────────────────────────────────────────────────────────
+    if (path === '/users') {
+      if (method === 'GET')  return await getUsers();
+      if (method === 'POST') return await addUser(JSON.parse(event.body || '{}'));
+    }
+
+    const userMatch = path.match(/^\/users\/(.+)$/);
+    if (userMatch) {
+      const email = decodeURIComponent(userMatch[1]);
+      if (method === 'PUT')    return await updateUser(email, JSON.parse(event.body || '{}'));
+      if (method === 'DELETE') return await deleteUserRecord(email);
+    }
+
+    // ── Data ──────────────────────────────────────────────────────────────────
+    const teamMatch = path.match(/^\/data\/team\/(.+)$/);
+    if (teamMatch) {
+      const intake = decodeURIComponent(teamMatch[1]); // "2025-Jun"
+      if (method === 'GET') return await getTeamData(intake);
+    }
+
+    const dataMatch = path.match(/^\/data\/(.+)$/);
+    if (dataMatch) {
+      const key = decodeURIComponent(dataMatch[1]); // "email#year-month"
+      if (method === 'GET') return await getDataEntry(key);
+      if (method === 'PUT') return await putDataEntry(key, JSON.parse(event.body || '{}'));
+    }
+
+    // ── Stages ────────────────────────────────────────────────────────────────
+    if (path === '/stages') {
+      if (method === 'GET')  return await getStages();
+      if (method === 'POST') return await addStage(JSON.parse(event.body || '{}'));
+    }
+
+    const stageMatch = path.match(/^\/stages\/(.+)$/);
+    if (stageMatch) {
+      const stageName = decodeURIComponent(stageMatch[1]);
+      if (method === 'PUT')    return await updateStage(stageName, JSON.parse(event.body || '{}'));
+      if (method === 'DELETE') return await deleteStage(stageName);
+    }
+
+    // ── Courses ───────────────────────────────────────────────────────────────
+    if (path === '/courses') {
+      if (method === 'GET')  return await getCourses();
+      if (method === 'POST') return await addCourse(JSON.parse(event.body || '{}'));
+    }
+
+    const courseMatch = path.match(/^\/courses\/(.+)$/);
+    if (courseMatch) {
+      const id = decodeURIComponent(courseMatch[1]);
+      if (method === 'PUT')    return await updateCourse(id, JSON.parse(event.body || '{}'));
+      if (method === 'DELETE') return await deleteCourse(id);
+    }
+
+    // ── Targets ───────────────────────────────────────────────────────────────
+    if (path === '/targets') {
+      const intake = event.queryStringParameters?.intake;
+      if (method === 'GET') return await getTargets(intake);
+    }
+
+    const targetMatch = path.match(/^\/targets\/(.+)$/);
+    if (targetMatch) {
+      const pk = decodeURIComponent(targetMatch[1]);
+      if (method === 'PUT') return await setTarget(pk, JSON.parse(event.body || '{}'));
+    }
+
+    // ── Settings ──────────────────────────────────────────────────────────────
+    const settingsMatch = path.match(/^\/settings\/(.+)$/);
+    if (settingsMatch) {
+      const key = decodeURIComponent(settingsMatch[1]);
+      if (method === 'GET') return await getSettingHandler(key);
+      if (method === 'PUT') return await putSettingHandler(key, JSON.parse(event.body || '{}'));
+    }
+
+    return err(404, 'Not found');
+  } catch (e) {
+    console.error(e);
+    return err(500, e.message);
+  }
+};
+
+// ── Users handlers ────────────────────────────────────────────────────────────
+
+async function getUsers() {
+  const res = await ddb.send(new ScanCommand({ TableName: USERS_TABLE }));
+  return ok(res.Items || []);
+}
+
+async function addUser(body) {
+  const { name, email, role = 'user', pillars = [], courses = [], disabled = false } = body;
+  if (!email || !name) return err(400, 'name and email required');
+  await ddb.send(new PutCommand({
+    TableName: USERS_TABLE,
+    Item: { email: email.toLowerCase(), name, role, pillars, courses, disabled, createdAt: new Date().toISOString() },
+    ConditionExpression: 'attribute_not_exists(email)',
+  }));
+  return ok({ success: true });
+}
+
+async function updateUser(email, body) {
+  const updates = ['name', 'role', 'pillars', 'courses', 'disabled'].filter(k => k in body);
+  const newEmail = body.email ? body.email.toLowerCase() : null;
+  const emailChanging = newEmail && newEmail !== email.toLowerCase();
+  if (updates.length === 0 && !emailChanging) return err(400, 'Nothing to update');
+
+  const existing = await getUser(email);
+  const item = {
+    ...existing,
+    email: emailChanging ? newEmail : email.toLowerCase(),
+    ...Object.fromEntries(updates.map(k => [k, body[k]])),
+  };
+
+  await ddb.send(new PutCommand({ TableName: USERS_TABLE, Item: item }));
+  if (emailChanging) {
+    await ddb.send(new DeleteCommand({ TableName: USERS_TABLE, Key: { email: email.toLowerCase() } }));
+  }
+  return ok({ success: true });
+}
+
+async function getUser(email) {
+  const res = await ddb.send(new GetCommand({
+    TableName: USERS_TABLE,
+    Key: { email: email.toLowerCase() },
+  }));
+  return res.Item || {};
+}
+
+async function deleteUserRecord(email) {
+  await ddb.send(new DeleteCommand({
+    TableName: USERS_TABLE,
+    Key: { email: email.toLowerCase() },
+  }));
+  return ok({ success: true });
+}
+
+// ── Data handlers ─────────────────────────────────────────────────────────────
+// Key format: "{email}#{year}-{month}"  e.g. "john@org.com#2025-Jun"
+
+async function getDataEntry(key) {
+  const res = await ddb.send(new GetCommand({
+    TableName: DATA_TABLE,
+    Key: { pk: key },
+  }));
+  return ok(res.Item || null);
+}
+
+async function putDataEntry(key, payload) {
+  const [emailPart, intake] = key.split('#');
+  await ddb.send(new PutCommand({
+    TableName: DATA_TABLE,
+    Item: {
+      pk:        key,
+      email:     emailPart,
+      intake:    intake,
+      payload,
+      updatedAt: new Date().toISOString(),
+    },
+  }));
+  return ok({ success: true });
+}
+
+async function getTeamData(intake) {
+  // Scan all records for this intake period
+  // For scale, add a GSI on 'intake' - fine for small teams with scan
+  const res = await ddb.send(new ScanCommand({
+    TableName:        DATA_TABLE,
+    FilterExpression: '#intake = :intake',
+    ExpressionAttributeNames:  { '#intake': 'intake' },
+    ExpressionAttributeValues: { ':intake': intake },
+  }));
+
+  const result = {};
+  (res.Items || []).forEach(item => {
+    result[item.email] = {
+      email:   item.email,
+      payload: item.payload,
+    };
+  });
+  return ok(result);
+}
+
+// ── Stages handlers ───────────────────────────────────────────────────────────
+
+const DEFAULT_STAGES = [
+  { name: 'Inquiry',              order: 0 },
+  { name: 'Lead (Contacted)',     order: 1 },
+  { name: 'Lead Connected',       order: 2 },
+  { name: 'Prospect',             order: 3 },
+  { name: 'Hot Prospect',         order: 4 },
+  { name: 'Application Sent',     order: 5 },
+  { name: 'Application Received', order: 6 },
+  { name: 'Enrolled',             order: 7 },
+];
+
+async function seedStages() {
+  const now = new Date().toISOString();
+  await Promise.all(DEFAULT_STAGES.map(s =>
+    ddb.send(new PutCommand({
+      TableName: STAGES_TABLE,
+      Item: { ...s, active: true, createdAt: now },
+    }))
+  ));
+}
+
+async function getStages() {
+  const res   = await ddb.send(new ScanCommand({ TableName: STAGES_TABLE }));
+  const items = res.Items || [];
+  if (items.length === 0) {
+    await seedStages();
+    return ok(DEFAULT_STAGES.map(s => ({ ...s, active: true })));
+  }
+  return ok(items.sort((a, b) => a.order - b.order));
+}
+
+async function addStage(body) {
+  const { name, order } = body;
+  if (!name || order === undefined) return err(400, 'name and order required');
+  await ddb.send(new PutCommand({
+    TableName: STAGES_TABLE,
+    Item: { name, order, active: true, createdAt: new Date().toISOString() },
+    ConditionExpression: 'attribute_not_exists(#n)',
+    ExpressionAttributeNames: { '#n': 'name' },
+  }));
+  return ok({ success: true });
+}
+
+async function getStage(name) {
+  const res = await ddb.send(new GetCommand({
+    TableName: STAGES_TABLE,
+    Key: { name },
+  }));
+  return res.Item || {};
+}
+
+async function updateStage(name, body) {
+  if (body.newName) {
+    const existing = await getStage(name);
+    const newItem  = { ...existing, ...body, name: body.newName };
+    delete newItem.newName;
+    await ddb.send(new PutCommand({ TableName: STAGES_TABLE, Item: newItem }));
+    await ddb.send(new DeleteCommand({ TableName: STAGES_TABLE, Key: { name } }));
+  } else {
+    const existing = await getStage(name);
+    const allowed  = ['order', 'active'];
+    const updates  = Object.fromEntries(
+      allowed.filter(k => k in body).map(k => [k, body[k]])
+    );
+    await ddb.send(new PutCommand({
+      TableName: STAGES_TABLE,
+      Item: { ...existing, ...updates },
+    }));
+  }
+  return ok({ success: true });
+}
+
+async function deleteStage(name) {
+  await ddb.send(new DeleteCommand({
+    TableName: STAGES_TABLE,
+    Key: { name },
+  }));
+  return ok({ success: true });
+}
+
+// ── Courses handlers ──────────────────────────────────────────────────────────
+
+async function getCourses() {
+  const res   = await ddb.send(new ScanCommand({ TableName: COURSES_TABLE }));
+  const items = res.Items || [];
+  const pillarOrder = ['Aviation', 'Built Environment', 'Tech', 'Business'];
+  items.sort((a, b) => {
+    const pi = pillarOrder.indexOf(a.pillar) - pillarOrder.indexOf(b.pillar);
+    return pi !== 0 ? pi : a.order - b.order;
+  });
+  return ok(items);
+}
+
+async function addCourse(body) {
+  const { name, pillar } = body;
+  if (!name || !pillar) return err(400, 'name and pillar required');
+  const existing = await ddb.send(new ScanCommand({
+    TableName: COURSES_TABLE,
+    FilterExpression: '#p = :p',
+    ExpressionAttributeNames:  { '#p': 'pillar' },
+    ExpressionAttributeValues: { ':p': pillar },
+  }));
+  const order = (existing.Items || []).length;
+  await ddb.send(new PutCommand({
+    TableName: COURSES_TABLE,
+    Item: { id: crypto.randomUUID(), name, pillar, order, active: true, createdAt: new Date().toISOString() },
+  }));
+  return ok({ success: true });
+}
+
+async function getCourse(id) {
+  const res = await ddb.send(new GetCommand({ TableName: COURSES_TABLE, Key: { id } }));
+  return res.Item || {};
+}
+
+async function updateCourse(id, body) {
+  const existing = await getCourse(id);
+  const allowed  = ['name', 'pillar', 'order', 'active'];
+  const updates  = Object.fromEntries(allowed.filter(k => k in body).map(k => [k, body[k]]));
+  await ddb.send(new PutCommand({ TableName: COURSES_TABLE, Item: { ...existing, ...updates } }));
+  return ok({ success: true });
+}
+
+async function deleteCourse(id) {
+  await ddb.send(new DeleteCommand({ TableName: COURSES_TABLE, Key: { id } }));
+  return ok({ success: true });
+}
+
+// ── Targets handlers ──────────────────────────────────────────────────────────
+
+async function getTargets(intake) {
+  if (!intake) return err(400, 'intake query parameter required');
+  const res = await ddb.send(new ScanCommand({
+    TableName: TARGETS_TABLE,
+    FilterExpression: '#intake = :intake',
+    ExpressionAttributeNames:  { '#intake': 'intake' },
+    ExpressionAttributeValues: { ':intake': intake },
+  }));
+  return ok(res.Items || []);
+}
+
+async function setTarget(pk, body) {
+  await ddb.send(new PutCommand({
+    TableName: TARGETS_TABLE,
+    Item: {
+      pk,
+      courseId:  pk.split('#')[0],
+      intake:    pk.split('#').slice(1).join('#'),
+      target:    body.target || 0,
+      updatedAt: new Date().toISOString(),
+    },
+  }));
+  return ok({ success: true });
+}
+
+// ── Settings handlers ─────────────────────────────────────────────────────────
+
+async function getSetting(key) {
+  const res = await ddb.send(new GetCommand({
+    TableName: DATA_TABLE,
+    Key: { pk: `settings#${key}` },
+  }));
+  return res.Item || null;
+}
+
+async function getSettingHandler(key) {
+  const item = await getSetting(key);
+  return ok(item);
+}
+
+async function putSettingHandler(key, body) {
+  await ddb.send(new PutCommand({
+    TableName: DATA_TABLE,
+    Item: {
+      pk: `settings#${key}`,
+      value: body.value,
+      updatedAt: new Date().toISOString(),
+    },
+  }));
+  return ok({ success: true });
+}
+
+// ── Reminder emails ───────────────────────────────────────────────────────────
+
+async function getGraphToken() {
+  const res = await fetch(
+    `https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/token`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type:    'client_credentials',
+        client_id:     AZURE_CLIENT_ID,
+        client_secret: AZURE_CLIENT_SECRET,
+        scope:         'https://graph.microsoft.com/.default',
+      }),
+    }
+  );
+  const data = await res.json();
+  return data.access_token;
+}
+
+async function sendEmail(token, to, name, intakeLabel) {
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 520px;
+      margin: 0 auto; padding: 24px;">
+      <div style="background: #0f172a; padding: 20px 24px;
+        border-radius: 8px 8px 0 0;">
+        <h1 style="color: white; font-size: 18px; margin: 0;">
+          DXB Enrolment Funnel
+        </h1>
+        <p style="color: rgba(255,255,255,0.5); font-size: 12px; margin: 4px 0 0;">
+          NEXT Education Group
+        </p>
+      </div>
+      <div style="border: 1px solid #e2e8f0; border-top: none;
+        padding: 24px; border-radius: 0 0 8px 8px;">
+        <p style="color: #0f172a; font-size: 15px;">Hi ${name},</p>
+        <p style="color: #475569; font-size: 14px; line-height: 1.6;">
+          This is a reminder to update your enrolment funnel data
+          for the <strong>${intakeLabel}</strong> intake.
+        </p>
+        <p style="color: #475569; font-size: 14px; line-height: 1.6;">
+          If your numbers haven't changed today, please log in and
+          click <strong>"Confirm Daily Update"</strong> to acknowledge
+          you have checked the system.
+        </p>
+        <a href="https://funnel.nexteducationgroup.com"
+          style="display: inline-block; margin-top: 16px;
+          padding: 12px 24px; background: #2563eb; color: white;
+          text-decoration: none; border-radius: 8px; font-size: 14px;
+          font-weight: 600;">
+          Open DXB Funnel
+        </a>
+        <p style="color: #94a3b8; font-size: 12px; margin-top: 24px;">
+          This is an automated reminder. Please do not reply to this email.
+        </p>
+      </div>
+    </div>
+  `;
+  await fetch(
+    `https://graph.microsoft.com/v1.0/users/${MAIL_SENDER}/sendMail`,
+    {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: {
+          subject: `Reminder: Update your DXB Funnel - ${intakeLabel}`,
+          body: { contentType: 'HTML', content: html },
+          from: { emailAddress: { address: MAIL_SENDER, name: 'DXB Funnel' } },
+          toRecipients: [{ emailAddress: { address: to, name } }],
+        },
+        saveToSentItems: false,
+      }),
+    }
+  );
+}
+
+async function sendReminders() {
+  try {
+    const reminderSetting = await getSetting('email-reminders');
+    const remindersEnabled = reminderSetting === null
+      ? true
+      : reminderSetting.value !== false;
+
+    if (!remindersEnabled) {
+      console.log('Email reminders are disabled - skipping');
+      return;
+    }
+
+    const now = new Date();
+    const month = now.getMonth(); // 0-based
+    const year = now.getFullYear();
+    const intakeMonth = month < 4 ? 'Feb' : month < 8 ? 'Jun' : 'Oct';
+    const intakeLabel = `${intakeMonth} ${year}`;
+    const todayStr = now.toISOString().slice(0, 10); // YYYY-MM-DD
+
+    const usersRes = await ddb.send(new ScanCommand({ TableName: USERS_TABLE }));
+    const users = (usersRes.Items || []).filter(u => u.role !== 'admin' && !u.disabled);
+
+    const token = await getGraphToken();
+
+    let sent = 0;
+    for (const user of users) {
+      const pk = `${user.email}#${year}-${intakeMonth}`;
+      const dataRes = await ddb.send(new GetCommand({
+        TableName: DATA_TABLE,
+        Key: { pk },
+      }));
+      const updatedAt = dataRes.Item?.updatedAt || null;
+      const updatedToday = updatedAt && updatedAt.slice(0, 10) === todayStr;
+
+      if (!updatedToday) {
+        await sendEmail(token, user.email, user.name, intakeLabel);
+        sent++;
+        console.log(`Reminder sent to ${user.email}`);
+      } else {
+        console.log(`${user.email} already updated today - skipping`);
+      }
+    }
+
+    return ok({ success: true, sent, total: users.length });
+  } catch (e) {
+    console.error('sendReminders error:', e);
+    return err(500, e.message);
+  }
+}

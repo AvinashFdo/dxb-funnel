@@ -1,0 +1,855 @@
+﻿import React, { useState, useEffect, useRef } from 'react';
+import { PILLAR_LIST, PILLAR_COLORS, getStageColor } from '../constants';
+import { getData, saveData, addStage, updateStage, deleteStage, addCourse, updateCourse, deleteCourse, setTarget } from '../api';
+import { useIsMobile } from '../hooks/useIsMobile';
+
+const CALCULATED_STAGES = ['Forecast', 'Variance'];
+const isCalculatedStage = (stageName) => CALCULATED_STAGES.includes(stageName);
+
+function calcForecast(courseData) {
+  const enrolled    = courseData?.['Enrolled'] || 0;
+  const appReceived = courseData?.['Application Received'] || 0;
+  const appSent     = courseData?.['Application Sent'] || 0;
+  const hotProspect = courseData?.['Hot Prospect'] || 0;
+  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect));
+}
+
+function calcVariance(courseData) {
+  const inquiry = courseData?.['Inquiry'] || 0;
+  if (inquiry === 0) return null;
+  const leadC       = courseData?.['Lead (Contacted)'] || 0;
+  const leadCo      = courseData?.['Lead Connected'] || 0;
+  const prospect    = courseData?.['Prospect'] || 0;
+  const hotProspect = courseData?.['Hot Prospect'] || 0;
+  const appSent     = courseData?.['Application Sent'] || 0;
+  const appReceived = courseData?.['Application Received'] || 0;
+  const enrolled    = courseData?.['Enrolled'] || 0;
+  const removed     = courseData?.['Removed'] || 0;
+  const sumStages   = leadC + leadCo + prospect + hotProspect + appSent + appReceived + enrolled + removed;
+  return (((inquiry - sumStages) / inquiry) * 100).toFixed(1);
+}
+
+function stageColorByName(name, allStages) {
+  const sorted = [...allStages].sort((a, b) => a.order - b.order);
+  const idx = sorted.findIndex(s => s.name === name);
+  return idx === -1 ? getStageColor(0) : getStageColor(idx);
+}
+
+function formatStageName(name) {
+  if (name.length <= 10) return name;
+  const words = name.split(' ');
+  if (words.length === 1) return name;
+  const mid = Math.ceil(words.length / 2);
+  return (
+    <>
+      {words.slice(0, mid).join(' ')}
+      <br/>
+      {words.slice(mid).join(' ')}
+    </>
+  );
+}
+
+export default function EntryPage({ appUser, intake, stages, refreshStages, courses, refreshCourses, targets, refreshTargets }) {
+  const { month, year } = intake;
+  const isMobile = useIsMobile();
+  const [data, setData]         = useState({});
+  const [saveStatus, setSave]   = useState('idle'); // idle | saving | saved | error
+  const saveTimer               = useRef(null);
+  const targetSaveTimer         = useRef(null);
+  const [loading, setLoading]   = useState(true);
+  const [editMode, setEditMode]               = useState(false);
+  const [stageModal, setStageModal]           = useState(null);
+  const [stageDeleteConfirm, setStageDeleteConfirm] = useState(false);
+  const [confirmModal, setConfirmModal]         = useState(null);
+  const [promptModal, setPromptModal]           = useState(null);
+  const [promptInput, setPromptInput]           = useState('');
+  const [editingCourse, setEditingCourse]       = useState(null);
+  const [courseNameInput, setCourseNameInput]   = useState('');
+  const [addingCoursePillar, setAddingCoursePillar] = useState(null);
+  const [newCourseName, setNewCourseName]           = useState('');
+  const [localTargets, setLocalTargets]             = useState({});
+
+  const userCourseIds = appUser?.role === 'admin'
+    ? null
+    : (appUser?.courses || []);
+
+  const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
+    acc[pillar] = (courses || [])
+      .filter(c => {
+        if (c.pillar !== pillar) return false;
+        if (c.active === false && !editMode) return false;
+        if (userCourseIds !== null && !userCourseIds.includes(c.id)) return false;
+        return true;
+      })
+      .sort((a, b) => a.order - b.order);
+    return acc;
+  }, {});
+
+  const visibleStages = editMode
+    ? stages
+    : stages.filter(s => s.active !== false);
+
+  useEffect(() => {
+    if (!appUser?.email) return;
+    getData(appUser.email, year, month)
+      .then(res => {
+        setData(res?.payload || {});
+      })
+      .catch(() => setData({}))
+      .finally(() => setLoading(false));
+  }, [appUser?.email, year, month]);
+
+  const triggerSave = (newData) => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    setSave('saving');
+    saveTimer.current = setTimeout(async () => {
+      try {
+        await saveData(appUser.email, year, month, newData);
+        setSave('saved');
+        setTimeout(() => setSave('idle'), 2000);
+      } catch {
+        setSave('error');
+      }
+    }, 800);
+  };
+
+  const handleInput = (course, stage, value) => {
+    const n = Math.max(0, parseInt(value) || 0);
+    setData(prev => {
+      const next = { ...prev, [course]: { ...prev[course], [stage]: n } };
+      triggerSave(next);
+      return next;
+    });
+  };
+
+  const handleAddCourse = (pillar) => {
+    const name = newCourseName.trim();
+    if (!name) return;
+    if (data[name] !== undefined) {
+      alert('A course with that name already exists');
+      return;
+    }
+    const newData = { ...data, [name]: {} };
+    setData(newData);
+    triggerSave(newData);
+    setAddingCoursePillar(null);
+    setNewCourseName('');
+    addCourse({ name, pillar, order: coursesByPillar[pillar]?.length || 0 })
+      .then(() => refreshCourses())
+      .catch(() => {});
+  };
+
+  const handleStageSave = () => {
+    if (!stageModal.nameInput.trim()) return;
+    if (stageModal.nameInput.trim() !== stageModal.name) {
+      updateStage(stageModal.name, { newName: stageModal.nameInput.trim() })
+        .then(() => refreshStages())
+        .catch(() => {});
+    }
+    setStageModal(null);
+  };
+
+  const getCourseTarget = (courseId) => {
+    if (localTargets[courseId] !== undefined) return localTargets[courseId];
+    const t = (targets || []).find(t => t.courseId === courseId);
+    return t?.target ?? 0;
+  };
+
+  const handleTargetChange = (courseId, value) => {
+    const n = Math.max(0, value);
+    setLocalTargets(prev => ({ ...prev, [courseId]: n }));
+    setSave('saving');
+    if (targetSaveTimer.current) clearTimeout(targetSaveTimer.current);
+    targetSaveTimer.current = setTimeout(async () => {
+      try {
+        await setTarget(courseId, year, month, n);
+        refreshTargets();
+        setSave('saved');
+        setTimeout(() => setSave('idle'), 2000);
+      } catch {
+        setSave('error');
+      }
+    }, 800);
+  };
+
+  const pillarTotal = (pillar, stage) =>
+    (coursesByPillar[pillar] || []).filter(c => c.active !== false).reduce((a, c) => a + (data[c.name]?.[stage] || 0), 0);
+
+  const grandTotal = (stage) =>
+    PILLAR_LIST.reduce((a, pillar) => a + pillarTotal(pillar, stage), 0);
+
+  const pillarTargetTotal = (pillar) =>
+    (coursesByPillar[pillar] || []).filter(c => c.active !== false).reduce((a, c) => a + getCourseTarget(c.id), 0);
+
+  const grandTargetTotal = () =>
+    PILLAR_LIST.reduce((a, pillar) => a + pillarTargetTotal(pillar), 0);
+
+  const handleConfirmUpdate = async () => {
+    try {
+      await saveData(appUser.email, year, month, data);
+      setSave('saved');
+      setTimeout(() => setSave('idle'), 2000);
+    } catch {
+      setSave('error');
+    }
+  };
+
+  const saveLabel = {
+    idle: '',
+    saving: '⟳ Saving…',
+    saved: '✓ Saved',
+    error: '✕ Save failed',
+  }[saveStatus];
+
+  useEffect(() => {
+    const handler = () => {
+      const headers = ['Pillar', 'Course',
+        ...visibleStages.map(s => s.name), 'Target'];
+      const rows = [];
+      PILLAR_LIST.forEach(pillar => {
+        (coursesByPillar[pillar] || []).forEach(c => {
+          const target = localTargets[c.id] !== undefined
+            ? localTargets[c.id]
+            : ((targets || []).find(t => t.courseId === c.id)?.target ?? 0);
+          rows.push([
+            pillar, c.name,
+            ...visibleStages.map(s => data[c.name]?.[s.name] || 0),
+            target,
+          ]);
+        });
+      });
+      const csv = [headers, ...rows].map(r => r.join(',')).join('\n');
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `DXB_Entry_${appUser?.name?.replace(/\s+/g, '-')}_${year}-${month}.csv`;
+      a.click();
+    };
+    window.addEventListener('dxb-export-entry', handler);
+    return () => window.removeEventListener('dxb-export-entry', handler);
+  }, [data, visibleStages, coursesByPillar, localTargets, targets, appUser, year, month]);
+
+  if (loading) {
+    return (
+      <div className="page-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 300 }}>
+        <div style={{ color: 'var(--text3)', fontSize: 13 }}>
+          <span className="spin">⟳</span> Loading data…
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="page-header">
+        <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'flex-start' : 'center', justifyContent: 'space-between', gap: isMobile ? 8 : 0 }}>
+          <div>
+            <div className="page-title">My Entry</div>
+            <div className="page-subtitle">
+              {appUser?.name} · {month} {year} intake
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div className={`save-status ${saveStatus}`}>{saveLabel}</div>
+            {appUser?.role !== 'admin' && (
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={handleConfirmUpdate}
+                style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+                  strokeLinejoin="round">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+                Confirm Daily Update
+              </button>
+            )}
+            {appUser?.role === 'admin' && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text2)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                  Edit Mode
+                </span>
+                <div style={{ position: 'relative', width: 36, height: 20 }}>
+                  <input
+                    type="checkbox"
+                    checked={editMode}
+                    onChange={e => setEditMode(e.target.checked)}
+                    style={{ opacity: 0, width: 0, height: 0, position: 'absolute' }}
+                  />
+                  <span style={{
+                    position: 'absolute', inset: 0,
+                    background: editMode ? 'var(--accent)' : 'var(--border2)',
+                    borderRadius: 10,
+                    transition: 'background 0.2s',
+                    cursor: 'pointer',
+                  }} />
+                  <span style={{
+                    position: 'absolute',
+                    width: 16, height: 16,
+                    background: 'white',
+                    borderRadius: '50%',
+                    top: 2,
+                    left: editMode ? 18 : 2,
+                    transition: 'left 0.2s',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }} />
+                </div>
+              </label>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="page-body" style={{ padding: isMobile ? '16px' : '28px 32px', flex: 1 }}>
+        <div className="entry-table-wrap">
+          <table className="entry-table">
+            <thead>
+              <tr>
+                <th style={isMobile
+                  ? { background: 'var(--surface2)', boxShadow: '2px 0 4px rgba(0,0,0,0.08)' }
+                  : {}
+                }>Course</th>
+                {editMode ? (
+                  <>
+                    {visibleStages.map((s) => (
+                      <th key={s.name} style={{ background: s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages), color: '#fff' }}>
+                        <span>{formatStageName(s.name)}</span>
+                        <button
+                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'rgba(255,255,255,0.8)', padding: '2px 4px', borderRadius: 4, display: 'inline-flex', alignItems: 'center', verticalAlign: 'middle' }}
+                          onMouseEnter={e => { e.currentTarget.style.color = '#fff'; }}
+                          onMouseLeave={e => { e.currentTarget.style.color = 'rgba(255,255,255,0.8)'; }}
+                          onClick={() => setStageModal({ name: s.name, nameInput: s.name })}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                          </svg>
+                        </button>
+                      </th>
+                    ))}
+                    <th>
+                      <button
+                        style={{ background: 'var(--accent)', color: 'white', border: 'none', borderRadius: 4, padding: '2px 8px', fontSize: 14, cursor: 'pointer' }}
+                        onClick={() => {
+                          setPromptModal({
+                            message: 'New stage name:',
+                            onConfirm: async (val) => { await addStage({ name: val, order: stages.length }); refreshStages(); },
+                          });
+                          setPromptInput('');
+                        }}
+                      >+</button>
+                    </th>
+                  </>
+                ) : (
+                  <>
+                    {visibleStages.map((s) => (
+                      <th key={s.name} style={{ background: s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages), color: '#fff' }}>{formatStageName(s.name)}</th>
+                    ))}
+                  </>
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {PILLAR_LIST.map(pillar => {
+                if (!editMode && coursesByPillar[pillar].length === 0) return null;
+                return (
+                <React.Fragment key={pillar}>
+                  <tr
+                    className="pillar-row"
+                    style={{ '--pillar-color': PILLAR_COLORS[pillar] }}
+                  >
+                    <td
+                      colSpan={visibleStages.length + (editMode ? 2 : 1)}
+                      style={{
+                        borderLeftColor: PILLAR_COLORS[pillar],
+                        color: PILLAR_COLORS[pillar],
+                        background: PILLAR_COLORS[pillar] + '20',
+                        ...(isMobile ? { position: 'sticky', left: 0, zIndex: 1 } : {}),
+                      }}
+                    >
+                      ◆ {pillar}
+                    </td>
+                  </tr>
+                  {(coursesByPillar[pillar] || []).map(course => {
+                    if (!editMode && course.active === false) return null;
+                    return (
+                    <tr key={course.id} style={editMode && course.active === false ? { opacity: 0.55, background: 'var(--surface2)' } : undefined}>
+                      <td style={isMobile ? { position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' } : {}}>
+                        {editMode ? (
+                          editingCourse === pillar + '::' + course.name ? (
+                            <input
+                              style={{ width: 140, fontSize: 12, padding: '4px 6px', border: '1px solid var(--accent)', borderRadius: 4, background: 'white', color: 'var(--text)', outline: 'none', fontFamily: 'var(--font)' }}
+                              value={courseNameInput}
+                              onChange={e => setCourseNameInput(e.target.value)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') {
+                                  if (courseNameInput.trim() && courseNameInput !== course.name) {
+                                    const newData = { ...data };
+                                    newData[courseNameInput.trim()] = newData[course.name] || {};
+                                    delete newData[course.name];
+                                    setData(newData);
+                                    triggerSave(newData);
+                                    updateCourse(course.id, { name: courseNameInput.trim() })
+                                      .then(() => refreshCourses())
+                                      .catch(() => {});
+                                  }
+                                  setEditingCourse(null);
+                                }
+                              }}
+                              onBlur={() => {
+                                if (courseNameInput.trim() && courseNameInput !== course.name) {
+                                  const newData = { ...data };
+                                  newData[courseNameInput.trim()] = newData[course.name] || {};
+                                  delete newData[course.name];
+                                  setData(newData);
+                                  triggerSave(newData);
+                                  updateCourse(course.id, { name: courseNameInput.trim() })
+                                    .then(() => refreshCourses())
+                                    .catch(() => {});
+                                }
+                                setEditingCourse(null);
+                              }}
+                              autoFocus
+                            />
+                          ) : (
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                              <span style={{ color: course.active === false ? 'var(--text3)' : 'var(--text)' }}>{course.name}</span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                                <button
+                                  title={course.active === false ? 'Activate course' : 'Deactivate course'}
+                                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: course.active === false ? 'var(--text3)' : 'var(--accent)', padding: '2px 4px', borderRadius: 4, display: 'flex', alignItems: 'center' }}
+                                  onClick={() => {
+                                    updateCourse(course.id, { active: !course.active })
+                                      .then(() => refreshCourses())
+                                      .catch(() => {});
+                                  }}
+                                >
+                                  {course.active === false ? (
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+                                      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+                                      <line x1="1" y1="1" x2="23" y2="23"/>
+                                    </svg>
+                                  ) : (
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                      <circle cx="12" cy="12" r="3"/>
+                                    </svg>
+                                  )}
+                                </button>
+                                <button
+                                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text3)', padding: '2px 4px', borderRadius: 4, display: 'flex', alignItems: 'center' }}
+                                  onMouseEnter={e => { e.currentTarget.style.color = 'var(--accent)'; e.currentTarget.style.background = 'var(--accent-lt)'; }}
+                                  onMouseLeave={e => { e.currentTarget.style.color = 'var(--text3)'; e.currentTarget.style.background = 'none'; }}
+                                  onClick={() => { setEditingCourse(pillar + '::' + course.name); setCourseNameInput(course.name); }}
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                                  </svg>
+                                </button>
+                                <button
+                                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#fca5a5', padding: '2px 4px', borderRadius: 4, display: 'flex', alignItems: 'center' }}
+                                  onMouseEnter={e => { e.currentTarget.style.color = '#dc2626'; }}
+                                  onMouseLeave={e => { e.currentTarget.style.color = '#fca5a5'; }}
+                                  onClick={() => {
+                                    setConfirmModal({
+                                      message: `Remove course "${course.name}"?`,
+                                      onConfirm: () => {
+                                        const newData = { ...data };
+                                        delete newData[course.name];
+                                        setData(newData);
+                                        triggerSave(newData);
+                                        deleteCourse(course.id)
+                                          .then(() => refreshCourses())
+                                          .catch(() => {});
+                                      },
+                                    });
+                                  }}
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <polyline points="3 6 5 6 21 6"/>
+                                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                                    <path d="M10 11v6"/>
+                                    <path d="M14 11v6"/>
+                                    <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+                                  </svg>
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        ) : course.name}
+                      </td>
+                      {visibleStages.map(stage => {
+                        const val = data[course.name]?.[stage.name] || 0;
+                        const inactive = editMode && course.active === false;
+                        const isInquiry = stage.name === 'Inquiry';
+
+                        if (isCalculatedStage(stage.name)) {
+                          const calcValue = stage.name === 'Forecast'
+                            ? calcForecast(data[course.name])
+                            : calcVariance(data[course.name]);
+                          const display = calcValue === null ? '-'
+                            : stage.name === 'Variance' ? `${calcValue}%`
+                            : calcValue;
+                          if (!editMode || appUser?.role !== 'admin') {
+                            return (
+                              <td key={stage.name} style={{ textAlign: 'center' }}>
+                                <span style={{
+                                  fontFamily: 'var(--mono)', fontWeight: 600, fontSize: 12,
+                                  color: stage.name === 'Variance'
+                                    ? (calcValue === null ? 'var(--text3)'
+                                      : Number(calcValue) < 0 ? 'var(--red)'
+                                      : Number(calcValue) > 20 ? 'var(--amber)'
+                                      : 'var(--green)')
+                                    : 'var(--text)',
+                                }}>
+                                  {display}
+                                </span>
+                              </td>
+                            );
+                          }
+                          // Admin edit mode: fall through to normal stepper
+                        }
+
+                        if (stage.name === 'Target') {
+                          return (
+                            <td key={stage.name}>
+                              {editMode && appUser?.role === 'admin' ? (
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                  <button
+                                    onClick={() => handleTargetChange(course.id, getCourseTarget(course.id) - 1)}
+                                    style={{ width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '4px 0 0 4px', cursor: 'pointer', fontSize: 14, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', opacity: getCourseTarget(course.id) === 0 ? 0.4 : 1, pointerEvents: getCourseTarget(course.id) === 0 ? 'none' : 'auto' }}
+                                    onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
+                                    onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
+                                  >−</button>
+                                  <input
+                                    className="entry-input"
+                                    type="number"
+                                    min="0"
+                                    value={getCourseTarget(course.id) || ''}
+                                    placeholder="0"
+                                    onChange={e => handleTargetChange(course.id, parseInt(e.target.value) || 0)}
+                                    style={{ width: 44, borderRadius: 0, borderLeft: 'none', borderRight: 'none', textAlign: 'center' }}
+                                  />
+                                  <button
+                                    onClick={() => handleTargetChange(course.id, getCourseTarget(course.id) + 1)}
+                                    style={{ width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '0 4px 4px 0', cursor: 'pointer', fontSize: 14, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none' }}
+                                    onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
+                                    onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
+                                  >+</button>
+                                </div>
+                              ) : (
+                                <div style={{ textAlign: 'center', fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 13, color: '#166534' }}>
+                                  {getCourseTarget(course.id) || '-'}
+                                </div>
+                              )}
+                            </td>
+                          );
+                        }
+
+                        return (
+                          <td key={stage.name}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                              {!isInquiry && (
+                                <button
+                                  onClick={() => handleInput(course.name, stage.name, val - 1)}
+                                  style={{
+                                    width: 24, height: 28, background: 'var(--surface2)',
+                                    border: '1px solid var(--border)', borderRadius: '4px 0 0 4px',
+                                    cursor: 'pointer', fontSize: 14, color: 'var(--text2)',
+                                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                    lineHeight: 1, userSelect: 'none',
+                                    opacity: (val === 0 || inactive) ? 0.4 : 1,
+                                    pointerEvents: (val === 0 || inactive) ? 'none' : 'auto',
+                                  }}
+                                  onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
+                                  onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
+                                >−</button>
+                              )}
+                              <input
+                                className="entry-input"
+                                type="number"
+                                min="0"
+                                value={data[course.name]?.[stage.name] || ''}
+                                placeholder="0"
+                                onChange={e => handleInput(course.name, stage.name, e.target.value)}
+                                style={{ width: 44, borderRadius: isInquiry ? '4px 0 0 4px' : 0, borderLeft: isInquiry ? undefined : 'none', borderRight: 'none', textAlign: 'center' }}
+                              />
+                              <button
+                                onClick={() => handleInput(course.name, stage.name, val + 1)}
+                                style={{
+                                  width: 24, height: 28, background: 'var(--surface2)',
+                                  border: '1px solid var(--border)', borderRadius: '0 4px 4px 0',
+                                  cursor: 'pointer', fontSize: 14, color: 'var(--text2)',
+                                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                  lineHeight: 1, userSelect: 'none',
+                                  opacity: inactive ? 0.5 : 1,
+                                  pointerEvents: inactive ? 'none' : 'auto',
+                                }}
+                                onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
+                                onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
+                              >+</button>
+                            </div>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                  })}
+                  {editMode && (
+                    <tr>
+                      <td colSpan={visibleStages.length + 2} style={{ padding: '6px 16px' }}>
+                        {addingCoursePillar === pillar ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <input
+                              className="form-input"
+                              style={{ width: 200, fontSize: 12, padding: '4px 8px' }}
+                              value={newCourseName}
+                              onChange={e => setNewCourseName(e.target.value)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') handleAddCourse(pillar);
+                                if (e.key === 'Escape') { setAddingCoursePillar(null); setNewCourseName(''); }
+                              }}
+                              autoFocus
+                              placeholder="Course name..."
+                            />
+                            <button className="btn btn-primary btn-sm" onClick={() => handleAddCourse(pillar)}>Add</button>
+                            <button className="btn btn-secondary btn-sm" onClick={() => { setAddingCoursePillar(null); setNewCourseName(''); }}>Cancel</button>
+                          </div>
+                        ) : (
+                          <button
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text3)', fontSize: 12, fontWeight: 600, padding: '2px 0', display: 'flex', alignItems: 'center', gap: 4, fontFamily: 'var(--font)' }}
+                            onMouseEnter={e => { e.currentTarget.style.color = 'var(--accent)'; }}
+                            onMouseLeave={e => { e.currentTarget.style.color = 'var(--text3)'; }}
+                            onClick={() => { setAddingCoursePillar(pillar); setNewCourseName(''); }}
+                          >+ Add Course</button>
+                        )}
+                      </td>
+                    </tr>
+                  )}
+                  <tr>
+                    <td style={{
+                      textAlign: 'left', fontWeight: 700, fontSize: 12,
+                      color: 'var(--text2)', paddingLeft: 16,
+                      background: 'var(--surface2)', borderTop: '2px solid var(--border2)',
+                      ...(isMobile ? { position: 'sticky', left: 0, zIndex: 1 } : {}),
+                    }}>
+                      Total
+                    </td>
+                    {visibleStages.map(stage => {
+                      const totalTdBase = {
+                        background: 'var(--surface2)', borderTop: '2px solid var(--border2)',
+                        fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 12,
+                        textAlign: 'center',
+                      };
+                      if (stage.name === 'Forecast') {
+                        const activeCourses = (coursesByPillar[pillar] || []).filter(c => c.active !== false);
+                        const total = activeCourses.reduce((a, c) => a + calcForecast(data[c.name] || {}), 0);
+                        return <td key={stage.name} style={{ ...totalTdBase, color: 'var(--text)' }}>{total}</td>;
+                      }
+                      if (stage.name === 'Variance') {
+                        const activeCourses = (coursesByPillar[pillar] || []).filter(c => c.active !== false);
+                        const totalInquiry = activeCourses.reduce((a, c) => a + (data[c.name]?.['Inquiry'] || 0), 0);
+                        const pv = totalInquiry === 0 ? null : (() => {
+                          const totalStages = activeCourses.reduce((a, c) => {
+                            const d = data[c.name] || {};
+                            return a + (d['Lead (Contacted)'] || 0) + (d['Lead Connected'] || 0) +
+                              (d['Prospect'] || 0) + (d['Hot Prospect'] || 0) +
+                              (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
+                              (d['Enrolled'] || 0) + (d['Removed'] || 0);
+                          }, 0);
+                          return (((totalInquiry - totalStages) / totalInquiry) * 100).toFixed(1);
+                        })();
+                        const pvColor = pv === null ? 'var(--text3)'
+                          : Number(pv) < 0 ? 'var(--red)'
+                          : Number(pv) > 20 ? 'var(--amber)'
+                          : 'var(--green)';
+                        return <td key={stage.name} style={{ ...totalTdBase, color: pvColor }}>{pv === null ? '-' : `${pv}%`}</td>;
+                      }
+                      if (stage.name === 'Target') {
+                        return <td key={stage.name} style={{ ...totalTdBase, color: '#166534' }}>{pillarTargetTotal(pillar) || '-'}</td>;
+                      }
+                      return (
+                        <td key={stage.name} style={{ ...totalTdBase, color: 'var(--text)' }}>
+                          {pillarTotal(pillar, stage.name)}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                </React.Fragment>
+                );
+              })}
+              <tr>
+                <td style={{
+                  textAlign: 'left', fontWeight: 800, fontSize: 12,
+                  color: 'white', paddingLeft: 16, background: '#0f172a',
+                  ...(isMobile ? { position: 'sticky', left: 0, zIndex: 1 } : {}),
+                }}>
+                  Grand Total
+                </td>
+                {visibleStages.map(stage => {
+                  const grandTdStyle = {
+                    background: '#0f172a',
+                    fontFamily: 'var(--mono)', fontWeight: 800, fontSize: 12,
+                    color: 'white', textAlign: 'center',
+                  };
+                  if (stage.name === 'Forecast') {
+                    const total = PILLAR_LIST.reduce((a, p) =>
+                      a + (coursesByPillar[p] || []).filter(c => c.active !== false)
+                        .reduce((b, c) => b + calcForecast(data[c.name] || {}), 0), 0);
+                    return <td key={stage.name} style={grandTdStyle}>{total}</td>;
+                  }
+                  if (stage.name === 'Variance') {
+                    const allCourses = PILLAR_LIST.flatMap(p => (coursesByPillar[p] || []).filter(c => c.active !== false));
+                    const totalInquiry = allCourses.reduce((a, c) => a + (data[c.name]?.['Inquiry'] || 0), 0);
+                    const gv = totalInquiry === 0 ? null : (() => {
+                      const totalStages = allCourses.reduce((a, c) => {
+                        const d = data[c.name] || {};
+                        return a + (d['Lead (Contacted)'] || 0) + (d['Lead Connected'] || 0) +
+                          (d['Prospect'] || 0) + (d['Hot Prospect'] || 0) +
+                          (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
+                          (d['Enrolled'] || 0) + (d['Removed'] || 0);
+                      }, 0);
+                      return (((totalInquiry - totalStages) / totalInquiry) * 100).toFixed(1);
+                    })();
+                    return <td key={stage.name} style={grandTdStyle}>{gv === null ? '-' : `${gv}%`}</td>;
+                  }
+                  if (stage.name === 'Target') {
+                    return <td key={stage.name} style={{ ...grandTdStyle, color: '#4ade80' }}>{grandTargetTotal() || '-'}</td>;
+                  }
+                  return (
+                    <td key={stage.name} style={grandTdStyle}>{grandTotal(stage.name)}</td>
+                  );
+                })}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {confirmModal && (
+        <div className="modal-overlay" onClick={() => setConfirmModal(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 380 }}>
+            <div className="modal-header">
+              <span className="modal-title">Confirm</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setConfirmModal(null)}>✕</button>
+            </div>
+            <div className="modal-body">
+              <p style={{ fontSize: 13, color: 'var(--text2)', margin: 0 }}>{confirmModal.message}</p>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" onClick={() => setConfirmModal(null)}>Cancel</button>
+              <button className="btn btn-danger" onClick={() => { confirmModal.onConfirm(); setConfirmModal(null); }}>Delete</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {promptModal && (
+        <div className="modal-overlay" onClick={() => setPromptModal(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 380 }}>
+            <div className="modal-header">
+              <span className="modal-title">Add Stage</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setPromptModal(null)}>✕</button>
+            </div>
+            <div className="modal-body">
+              <label className="form-label">{promptModal.message}</label>
+              <input
+                className="form-input"
+                value={promptInput}
+                onChange={e => setPromptInput(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && promptInput.trim()) {
+                    promptModal.onConfirm(promptInput.trim());
+                    setPromptModal(null);
+                    setPromptInput('');
+                  }
+                }}
+                autoFocus
+                placeholder="e.g. Negotiation"
+              />
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" onClick={() => setPromptModal(null)}>Cancel</button>
+              <button className="btn btn-primary" onClick={() => {
+                if (promptInput.trim()) {
+                  promptModal.onConfirm(promptInput.trim());
+                  setPromptModal(null);
+                  setPromptInput('');
+                }
+              }}>Add</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {stageModal && (() => {
+        const currentStage = stages.find(s => s.name === stageModal.name);
+        return (
+          <div className="modal-overlay" onClick={() => { setStageModal(null); setStageDeleteConfirm(false); }}>
+            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 400 }}>
+              <div className="modal-header">
+                <span className="modal-title">Edit Stage</span>
+                <button className="btn btn-icon btn-secondary" onClick={() => { setStageModal(null); setStageDeleteConfirm(false); }}>✕</button>
+              </div>
+              {stageDeleteConfirm ? (
+                <>
+                  <div className="modal-body">
+                    <p style={{ fontSize: 13, color: 'var(--text2)', margin: 0 }}>
+                      Are you sure you want to delete &ldquo;{stageModal.name}&rdquo;? This cannot be undone.
+                    </p>
+                  </div>
+                  <div className="modal-footer">
+                    <button className="btn btn-secondary" onClick={() => setStageDeleteConfirm(false)}>Cancel</button>
+                    <button className="btn btn-danger" onClick={() => {
+                      deleteStage(stageModal.name)
+                        .then(() => refreshStages())
+                        .catch(() => {});
+                      setStageModal(null);
+                      setStageDeleteConfirm(false);
+                    }}>Confirm Delete</button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="modal-body">
+                    <div className="form-group">
+                      <label className="form-label">Stage Name</label>
+                      <input
+                        className="form-input"
+                        value={stageModal.nameInput}
+                        onChange={e => setStageModal(s => ({ ...s, nameInput: e.target.value }))}
+                        onKeyDown={e => e.key === 'Enter' && handleStageSave()}
+                        autoFocus
+                      />
+                    </div>
+                  </div>
+                  <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button className="btn btn-secondary btn-sm" onClick={() => {
+                        updateStage(stageModal.name, { active: !currentStage?.active })
+                          .then(() => refreshStages())
+                          .catch(() => {});
+                        setStageModal(null);
+                      }}>
+                        {currentStage?.active === false ? 'Show Stage' : 'Hide Stage'}
+                      </button>
+                      <button className="btn btn-danger btn-sm" onClick={() => setStageDeleteConfirm(true)}>
+                        Delete Stage
+                      </button>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button className="btn btn-secondary" onClick={() => setStageModal(null)}>Cancel</button>
+                      <button className="btn btn-primary" onClick={handleStageSave}>Save</button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+    </>
+  );
+}

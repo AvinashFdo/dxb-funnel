@@ -1,0 +1,90 @@
+﻿export const PILLARS = {
+  Aviation: [
+    'Aviation Management',
+    'Airport Operations',
+    'Airline Operations',
+    'Aviation Safety',
+    'Air Traffic Management',
+    'Aviation Security',
+  ],
+  'Built Environment': [
+    'Construction Management',
+    'Project Management',
+    'Quantity Surveying',
+    'Facilities Management',
+    'Real Estate Management',
+    'Urban Planning',
+  ],
+  Tech: [
+    'Cyber Security',
+    'Data Science',
+    'Artificial Intelligence',
+    'Cloud Computing',
+    'Software Engineering',
+    'IT Management',
+  ],
+  Business: [
+    'MBA',
+    'Business Administration',
+    'Human Resource Management',
+    'Marketing Management',
+    'Finance & Accounting',
+    'Supply Chain Management',
+  ],
+};
+
+export const PILLAR_LIST = Object.keys(PILLARS);
+
+export const ALL_COURSES = Object.values(PILLARS).flat();
+
+export const STAGES = [
+  'Inquiry',
+  'Lead (Contacted)',
+  'Lead Connected',
+  'Prospect',
+  'Hot Prospect',
+  'Application Sent',
+  'Application Received',
+  'Enrolled',
+];
+
+export const MONTHS = ['Feb', 'Jun', 'Oct'];
+
+export const PILLAR_COLORS = {
+  Aviation: '#2563eb',
+  'Built Environment': '#16a34a',
+  Tech: '#9333ea',
+  Business: '#d97706',
+};
+
+export const STAGE_COLORS = [
+  '#0ea5e9', // 0  Inquiry — sky blue
+  '#6366f1', // 1  Lead Contacted — indigo
+  '#8b5cf6', // 2  Lead Connected — violet
+  '#ec4899', // 3  Prospect — pink
+  '#f59e0b', // 4  Hot Prospect — amber
+  '#ef4444', // 5  Application Sent — red
+  '#f97316', // 6  Application Received — orange
+  '#22c55e', // 7  Enrolled — green
+  '#0d9488', // 8  Forecast — teal
+  '#166534', // 9  Target — dark green (kept same)
+  '#78716c', // 10 Removed — warm grey/stone
+  '#b45309', // 11 Variance — dark amber/brown
+  '#0891b2', // 12 future — dark cyan
+  '#7c3aed', // 13 future — deep violet
+  '#be123c', // 14 future — crimson
+  '#15803d', // 15 future — forest green
+  '#92400e', // 16 future — dark brown
+];
+
+export function getStageColor(index) {
+  if (index < STAGE_COLORS.length) return STAGE_COLORS[index];
+  const hue = (index * 47) % 360;
+  return `hsl(${hue}, 65%, 45%)`;
+}
+
+export const STAGE_TEXT_COLORS = [
+  '#fff', '#fff', '#fff', '#fff', '#fff', '#fff', '#fff', '#fff',
+];
+
+export const ADMIN_EMAILS = ['tech2@nexteducationgroup.com'];

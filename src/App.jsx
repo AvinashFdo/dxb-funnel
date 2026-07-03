@@ -1,0 +1,254 @@
+﻿import { useState, useEffect } from 'react';
+import { useMsal, useIsAuthenticated, MsalProvider } from '@azure/msal-react';
+import { InteractionStatus, PublicClientApplication } from '@azure/msal-browser';
+import { msalConfig } from './auth/authConfig';
+import { getUsers, getStages, getCourses, getTargets } from './api';
+import { STAGES as DEFAULT_STAGES, ADMIN_EMAILS } from './constants';
+import { useIsMobile } from './hooks/useIsMobile';
+
+import LoginPage   from './components/LoginPage';
+import TopBar      from './components/TopBar';
+import SubBar      from './components/SubBar';
+import EntryPage   from './pages/EntryPage';
+import DashboardPage from './pages/DashboardPage';
+import TeamPage    from './pages/TeamPage';
+import AdminPage   from './pages/AdminPage';
+
+// ── MSAL instance (created once outside React) ───────────────────────────────
+const msalInstance = new PublicClientApplication(msalConfig);
+
+export default function AppWrapper() {
+  return (
+    <MsalProvider instance={msalInstance}>
+      <App />
+    </MsalProvider>
+  );
+}
+
+function App() {
+  const { accounts, inProgress } = useMsal();
+  const isAuthenticated = useIsAuthenticated();
+  const isMobile = useIsMobile();
+
+  const [appUser,      setAppUser]      = useState(null);
+  const [userLoading,  setUserLoading]  = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [currentPage,  setCurrentPage]  = useState('entry');
+  const [stages,       setStages]       = useState([]);
+  const [courses,      setCourses]      = useState([]);
+  const [targets,      setTargets]      = useState([]);
+  const [selectedCourseId, setSelectedCourseId] = useState(null);
+  const [teamSelectedCourseId, setTeamSelectedCourseId] = useState(null);
+  const [teamSelectedEmail, setTeamSelectedEmail] = useState(null);
+  const [teamSelectedPillar, setTeamSelectedPillar] = useState(null);
+
+  const handleExport = () => {
+    if (currentPage === 'dashboard') {
+      window.dispatchEvent(new CustomEvent('dxb-export-dashboard'));
+    } else if (currentPage === 'team') {
+      window.dispatchEvent(new CustomEvent('dxb-export-team'));
+    } else if (currentPage === 'entry') {
+      window.dispatchEvent(new CustomEvent('dxb-export-entry'));
+    }
+  };
+
+  const navigate = (pageId) => {
+    window.history.pushState({ page: pageId }, '', '/');
+    setCurrentPage(pageId);
+  };
+  const [month, setMonth] = useState(() => {
+    const m = new Date().getMonth(); // 0-based
+    if (m < 4)  return 'Feb';
+    if (m < 8)  return 'Jun';
+    return 'Oct';
+  });
+  const [year, setYear] = useState(new Date().getFullYear());
+
+  // ── Push initial history entry when appUser is first loaded ──────────────
+  useEffect(() => {
+    if (!appUser) return;
+    window.history.pushState({ page: 'entry' }, '', '/');
+  }, [appUser]);
+
+  // ── Browser back/forward button handling ─────────────────────────────────
+  useEffect(() => {
+    const handlePopState = (e) => {
+      const page = e.state?.page;
+      if (page) {
+        setCurrentPage(page);
+      } else {
+        window.history.pushState({ page: currentPage }, '', '/');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [currentPage]);
+
+  // ── Fetch stages from API once appUser is loaded ─────────────────────────
+  useEffect(() => {
+    if (!appUser) return;
+    getStages()
+      .then(data => setStages(data?.length ? data : DEFAULT_STAGES.map((name, i) => ({ name, order: i, active: true }))))
+      .catch(() => setStages(DEFAULT_STAGES.map((name, i) => ({ name, order: i, active: true }))));
+  }, [appUser]);
+
+  const refreshStages = () => {
+    getStages()
+      .then(res => { if (res && res.length > 0) setStages(res); })
+      .catch(() => {});
+  };
+
+  const fetchCourses = () => {
+    getCourses()
+      .then(res => setCourses(res || []))
+      .catch(() => setCourses([]));
+  };
+
+  const fetchTargets = (y, m) => {
+    getTargets(y, m)
+      .then(res => setTargets(res || []))
+      .catch(() => setTargets([]));
+  };
+
+  // ── Fetch courses from API once appUser is loaded ─────────────────────────
+  useEffect(() => {
+    if (!appUser) return;
+    fetchCourses();
+  }, [appUser]);
+
+  // ── Fetch targets when appUser, year or month changes ────────────────────
+  useEffect(() => {
+    if (!appUser) return;
+    fetchTargets(year, month);
+  }, [appUser, year, month]);
+
+  // ── After authentication, look up user in our DB ─────────────────────────
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    if (accounts.length === 0) return;
+
+    const email = accounts[0]?.username?.toLowerCase();
+    console.log('[DXB] Signed-in email:', email, '| ADMIN_EMAILS:', ADMIN_EMAILS);
+    if (!email) return;
+
+    const isHardcodedAdmin = ADMIN_EMAILS.some(a => a.toLowerCase() === email);
+
+    const resolveAsAdmin = () => {
+      setAppUser({
+        email,
+        name: accounts[0]?.name || email,
+        role: 'admin',
+        pillars: ['Aviation', 'Built Environment', 'Tech', 'Business'],
+        courses: [],
+      });
+    };
+
+    getUsers()
+      .then(users => {
+        const match = users.find(u =>
+          u.email.toLowerCase() === email && !u.disabled
+        );
+
+        if (match) {
+          // Found in DB - use DB record but prefer MS account name
+          setAppUser({
+            ...match,
+            name: match.name || accounts[0]?.name || email,
+          });
+        } else if (isHardcodedAdmin) {
+          // Not in DB yet but is a hardcoded admin (bootstrap case)
+          resolveAsAdmin();
+        } else {
+          setAccessDenied(true);
+        }
+      })
+      .catch(() => {
+        // API not available (mock server not running, or not deployed yet)
+        // Fall back to hardcoded admin list so you can always get in
+        if (isHardcodedAdmin) {
+          resolveAsAdmin();
+        } else {
+          setAccessDenied(true);
+        }
+      })
+      .finally(() => setUserLoading(false));
+  }, [isAuthenticated, accounts]);
+
+  // ── Loading states ────────────────────────────────────────────────────────
+  if (
+    inProgress === InteractionStatus.Startup ||
+    inProgress === InteractionStatus.HandleRedirect
+  ) {
+    return <Splash message="Signing you in…" />;
+  }
+
+  if (!isAuthenticated) {
+    return <LoginPage />;
+  }
+
+  if (userLoading) {
+    return <Splash message="Loading your profile…" />;
+  }
+
+  if (accessDenied) {
+    return (
+      <LoginPage error="Your account is not authorised to access this tool. Contact your administrator." />
+    );
+  }
+
+  if (!appUser) {
+    return <Splash message="Setting up…" />;
+  }
+
+  // ── Render app shell ──────────────────────────────────────────────────────
+  const intake = { month, year, setMonth, setYear };
+
+  const page = (() => {
+    switch (currentPage) {
+      case 'dashboard': return <DashboardPage appUser={appUser} intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} />;
+      case 'team':      return <TeamPage      intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} teamSelectedCourseId={teamSelectedCourseId} onTeamCourseFilter={setTeamSelectedCourseId} teamSelectedEmail={teamSelectedEmail} onTeamMemberFilter={(email) => { setTeamSelectedEmail(email); setTeamSelectedCourseId(null); setTeamSelectedPillar(null); }} teamSelectedPillar={teamSelectedPillar} onTeamPillarFilter={setTeamSelectedPillar} />;
+      case 'admin':
+        return appUser.role === 'admin'
+          ? <AdminPage appUser={appUser} courses={courses} />
+          : <EntryPage appUser={appUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} />;
+      default:          return <EntryPage     appUser={appUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} />;
+    }
+  })();
+
+  return (
+    <div className="app-shell">
+      <TopBar
+        currentPage={currentPage}
+        onNavigate={navigate}
+        appUser={appUser}
+      />
+      <SubBar
+        currentPage={currentPage}
+        onNavigate={navigate}
+        appUser={appUser}
+        intake={intake}
+        onExport={handleExport}
+      />
+      <main className="main-content" style={{ paddingTop: currentPage === 'admin' ? 56 : isMobile ? 152 : 104 }}>
+        {page}
+      </main>
+    </div>
+  );
+}
+
+function Splash({ message }) {
+  return (
+    <div style={{
+      minHeight: '100vh',
+      background: '#0f172a',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      color: 'rgba(255,255,255,0.5)',
+      fontFamily: 'var(--font)',
+      fontSize: 14,
+    }}>
+      <div><span className="spin" style={{ marginRight: 8 }}>⟳</span>{message}</div>
+    </div>
+  );
+}
