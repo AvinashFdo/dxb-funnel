@@ -67,9 +67,11 @@ function emptyAgg() {
   return d;
 }
 
-function aggregateTeamData(teamEntries) {
+function aggregateTeamData(teamEntries, activeEmails) {
   const agg = emptyAgg();
-  Object.values(teamEntries).forEach(entry => {
+  Object.entries(teamEntries)
+    .filter(([email]) => activeEmails.has(email))
+    .forEach(([, entry]) => {
     const payload = entry?.payload || {};
     Object.entries(payload).forEach(([course, stages]) => {
       if (!agg[course]) agg[course] = {};
@@ -87,6 +89,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
   const [teamEntries, setTeamEntries] = useState({});
   const [loading, setLoading]         = useState(true);
   const [users, setUsers]             = useState([]);
+  const [programExpanded, setProgramExpanded] = useState(false);
 
   useEffect(() => {
     getUsers()
@@ -102,13 +105,22 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
   }, [year, month]);
 
   const visibleStages = stages.filter(s => s.active !== false);
-  const agg = aggregateTeamData(teamEntries);
+  const breakdownStages = visibleStages.filter(s => !['Forecast', 'Variance', 'Target'].includes(s.name));
+  const activeUserEmails = new Set(users.map(u => u.email));
+  const agg = aggregateTeamData(teamEntries, activeUserEmails);
 
   const filteredCourses = (() => {
     let list = teamSelectedCourseId
       ? (courses || []).filter(c => c.active !== false && c.id === teamSelectedCourseId)
       : (courses || []).filter(c => c.active !== false);
     if (teamSelectedPillar) list = list.filter(c => c.pillar === teamSelectedPillar);
+    if (teamSelectedEmail) {
+      const userRecord = users.find(u => u.email === teamSelectedEmail);
+      if (userRecord && userRecord.role !== 'admin') {
+        const userCourseIds = userRecord.courses || [];
+        list = list.filter(c => userCourseIds.includes(c.id));
+      }
+    }
     return list;
   })();
 
@@ -146,7 +158,9 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
     pct >= 100 ? 'var(--green)' : pct >= 70 ? 'var(--amber)' : 'var(--red)';
 
   // Individual member rows (default summary view)
-  const members = Object.entries(teamEntries).map(([email, entry]) => {
+  const members = Object.entries(teamEntries)
+    .filter(([email]) => activeUserEmails.has(email))
+    .map(([email, entry]) => {
     const p          = entry?.payload || {};
     const userRecord = users.find(u => u.email === email);
     const name       = userRecord?.name || entry?.name || email;
@@ -258,11 +272,13 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
               }}
             >
               <option value="">All Members</option>
-              {Object.entries(teamEntries).map(([email, entry]) => {
-                const userRecord = users.find(u => u.email === email);
-                const name = userRecord?.name || entry?.name || email;
-                return <option key={email} value={email}>{name}</option>;
-              })}
+              {Object.entries(teamEntries)
+                .filter(([email]) => users.some(u => u.email === email))
+                .map(([email, entry]) => {
+                  const userRecord = users.find(u => u.email === email);
+                  const name = userRecord?.name || entry?.name || email;
+                  return <option key={email} value={email}>{name}</option>;
+                })}
             </select>
             <select
               value={teamSelectedPillar || ''}
@@ -415,7 +431,9 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 16 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 16, alignItems: 'start' }}>
+          {/* Left column */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {/* Funnel */}
           <div className="card">
             <div className="card-header"><span className="card-title">Team Funnel</span></div>
@@ -565,8 +583,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
             </div>
           </div>
 
-          {/* Pillar breakdown */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {/* Enrolled by Pillar */}
             <div className="card">
               <div className="card-header"><span className="card-title">Enrolled by Pillar</span></div>
               <div className="card-body">
@@ -617,7 +634,10 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                 </div>
               </div>
             </div>
+          </div>
 
+          {/* Right column */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             {/* Member table */}
             <div className="card">
               <div className="card-header"><span className="card-title">{summaryTitle}</span></div>
@@ -640,7 +660,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                       <thead>
                         <tr>
                           <th style={{ textAlign: 'left', paddingLeft: 16 }}>Course</th>
-                          {visibleStages.map(s => (
+                          {breakdownStages.map(s => (
                             <th key={s.name} className="center">{s.name}</th>
                           ))}
                           <th className="center">Target</th>
@@ -656,7 +676,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                           return (
                             <tr key={c.id}>
                               <td style={{ paddingLeft: 16, fontWeight: 500 }}>{c.name}</td>
-                              {visibleStages.map(s => (
+                              {breakdownStages.map(s => (
                                 <td key={s.name} className="center">{d[s.name] || '-'}</td>
                               ))}
                               <td className="center">{courseTarget || '-'}</td>
@@ -674,6 +694,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                   const selectedCourse = (courses || []).find(c => c.id === teamSelectedCourseId);
                   const courseTarget = (targets || []).find(t => t.courseId === teamSelectedCourseId)?.target || 0;
                   const courseMembers = Object.entries(teamEntries)
+                    .filter(([email]) => activeUserEmails.has(email))
                     .map(([email, entry]) => {
                       const userRecord = users.find(u => u.email === email);
                       const memberName = userRecord?.name || entry?.name || email;
@@ -699,7 +720,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                           <thead>
                             <tr>
                               <th style={{ textAlign: 'left', paddingLeft: 16 }}>Member</th>
-                              {visibleStages.map(s => (
+                              {breakdownStages.map(s => (
                                 <th key={s.name} className="center">{s.name}</th>
                               ))}
                               <th className="center">Target</th>
@@ -720,7 +741,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                                     <span style={{ fontWeight: 500 }}>{m.name}</span>
                                   </div>
                                 </td>
-                                {visibleStages.map(s => (
+                                {breakdownStages.map(s => (
                                   <td key={s.name} className="center">{m.courseData[s.name] || '-'}</td>
                                 ))}
                                 <td className="center">{courseTarget || '-'}</td>
@@ -728,7 +749,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                             ))}
                             <tr className="total-row">
                               <td style={{ paddingLeft: 16 }}>Total</td>
-                              {visibleStages.map(s => {
+                              {breakdownStages.map(s => {
                                 const sum = courseMembers.reduce((a, m) => a + (m.courseData[s.name] || 0), 0);
                                 return <td key={s.name} className="center">{sum || '-'}</td>;
                               })}
@@ -814,6 +835,95 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                 )}
               </div>
             </div>
+
+            {/* Enrolled by Program */}
+            <div className="card">
+              <div style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                padding: '14px 20px', cursor: 'pointer',
+              }} onClick={() => setProgramExpanded(p => !p)}>
+                <span className="card-title">Enrolled by Program</span>
+                <button style={{
+                  background: 'none', border: 'none', cursor: 'pointer',
+                  color: 'var(--text2)', display: 'flex', alignItems: 'center',
+                }}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+                    strokeLinejoin="round">
+                    {programExpanded
+                      ? <polyline points="18 15 12 9 6 15"/>
+                      : <polyline points="6 9 12 15 18 9"/>
+                    }
+                  </svg>
+                </button>
+              </div>
+
+              {programExpanded && (
+                <div className="card-body">
+                  <div className="pillar-bars">
+                    {[...filteredCourses]
+                      .sort((a, b) => {
+                        const pillarDiff = PILLAR_LIST.indexOf(a.pillar) - PILLAR_LIST.indexOf(b.pillar);
+                        if (pillarDiff !== 0) return pillarDiff;
+                        return a.order - b.order;
+                      })
+                      .map(c => {
+                        const enrolled = teamSelectedEmail
+                          ? (teamEntries[teamSelectedEmail]?.payload?.[c.name]?.['Enrolled'] || 0)
+                          : Object.entries(teamEntries)
+                              .filter(([email]) => activeUserEmails.has(email))
+                              .reduce((sum, [, entry]) =>
+                                sum + (entry?.payload?.[c.name]?.['Enrolled'] || 0), 0);
+                        const courseTarget = (targets || []).find(t => t.courseId === c.id)?.target || 0;
+                        const barWidth = courseTarget > 0
+                          ? Math.min(100, (enrolled / courseTarget) * 100)
+                          : 0;
+                        const pillarColor = PILLAR_COLORS[c.pillar];
+                        return (
+                          <div key={c.id} className="pillar-bar-row">
+                            <div style={{
+                              fontSize: 11, fontWeight: 500,
+                              color: 'var(--text2)', width: 130,
+                              flexShrink: 0,
+                              whiteSpace: 'nowrap', overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }} title={c.name}>
+                              {c.name}
+                            </div>
+                            <div className="pillar-bar-track" style={{ position: 'relative' }}>
+                              <div className="pillar-bar-fill" style={{ width: `${barWidth}%`, background: pillarColor }} />
+                              {courseTarget > 0 && (
+                                <div style={{
+                                  position: 'absolute',
+                                  left: `${enrolled > courseTarget ? (courseTarget / enrolled) * 100 : 100}%`,
+                                  top: 0, width: 2, height: '100%',
+                                  background: darkenColor(pillarColor),
+                                  borderRadius: 1,
+                                  transform: 'translateX(-1px)',
+                                }} />
+                              )}
+                            </div>
+                            <div style={{
+                              fontFamily: 'var(--mono)', fontWeight: 700,
+                              fontSize: 12, whiteSpace: 'nowrap',
+                              color: courseTarget > 0 && enrolled >= courseTarget ? '#16a34a' : 'var(--text)',
+                              minWidth: 48, textAlign: 'right',
+                            }}>
+                              {enrolled}
+                              {courseTarget > 0 && (
+                                <span style={{ fontSize: 10, color: 'var(--text3)', fontWeight: 400 }}>
+                                  /{courseTarget}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    }
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -848,7 +958,10 @@ function exportTeamCSV(teamEntries, filteredCourses, visibleStages,
   } else {
     const headers = ['Member', 'Course', 'Pillar', ...stageNames, 'Target'];
     const rows = [];
-    Object.entries(teamEntries).forEach(([email, entry]) => {
+    const activeEmails = new Set(users.map(u => u.email));
+    Object.entries(teamEntries)
+      .filter(([email]) => activeEmails.has(email))
+      .forEach(([email, entry]) => {
       const payload = entry?.payload || {};
       const userRecord = users.find(u => u.email === email);
       const memberName = userRecord?.name || email;
