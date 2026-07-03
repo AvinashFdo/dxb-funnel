@@ -748,12 +748,14 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                         <th className="center">Inquiry</th>
                         <th className="center">Enrolled</th>
                         <th className="center">Target</th>
+                        <th className="center">Efficiency</th>
                         <th className="center">Achievement</th>
                       </tr>
                     </thead>
                     <tbody>
                       {visibleMembers.map(m => {
                         const pct = m.memberTarget > 0 ? Math.round((m.enr / m.memberTarget) * 100) : null;
+                        const efficiency = m.inq > 0 ? ((m.enr / m.inq) * 100).toFixed(1) : null;
                         return (
                           <tr key={m.email}>
                             <td style={{ paddingLeft: 16 }}>
@@ -775,6 +777,9 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                               </span>
                             </td>
                             <td className="center">{m.memberTarget || '-'}</td>
+                            <td className="center" style={{ fontWeight: 700, color: efficiency === null ? 'var(--text3)' : Number(efficiency) >= 10 ? 'var(--green)' : Number(efficiency) >= 5 ? 'var(--amber)' : 'var(--red)' }}>
+                              {efficiency === null ? '-' : `${efficiency}%`}
+                            </td>
                             <td className="center" style={{ fontWeight: 700, color: pct !== null ? achColor(pct) : undefined }}>
                               {pct !== null ? `${pct}%` : '-'}
                             </td>
@@ -783,12 +788,26 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                       })}
                       <tr className="total-row">
                         <td style={{ paddingLeft: 16 }}>Total</td>
-                        <td className="center">{visibleMembers.reduce((a, m) => a + m.inq, 0) || '-'}</td>
-                        <td className="center">{visibleMembers.reduce((a, m) => a + m.enr, 0) || '-'}</td>
-                        <td className="center">{visibleMembers.reduce((a, m) => a + m.memberTarget, 0) || '-'}</td>
-                        <td className="center" style={{ fontWeight: 700, color: (() => { const t = visibleMembers.reduce((a, m) => a + m.memberTarget, 0); return t > 0 ? achColor(Math.round((visibleMembers.reduce((a, m) => a + m.enr, 0) / t) * 100)) : undefined; })() }}>
-                          {(() => { const t = visibleMembers.reduce((a, m) => a + m.memberTarget, 0); const e = visibleMembers.reduce((a, m) => a + m.enr, 0); return t > 0 ? `${Math.round((e / t) * 100)}%` : '-'; })()}
-                        </td>
+                        {(() => {
+                          const totalInq = visibleMembers.reduce((a, m) => a + m.inq, 0);
+                          const totalEnr = visibleMembers.reduce((a, m) => a + m.enr, 0);
+                          const totalTarget2 = visibleMembers.reduce((a, m) => a + m.memberTarget, 0);
+                          const totalEfficiency = totalInq > 0 ? ((totalEnr / totalInq) * 100).toFixed(1) : null;
+                          const totalAch = totalTarget2 > 0 ? Math.round((totalEnr / totalTarget2) * 100) : null;
+                          return (
+                            <>
+                              <td className="center">{totalInq || '-'}</td>
+                              <td className="center">{totalEnr || '-'}</td>
+                              <td className="center">{totalTarget2 || '-'}</td>
+                              <td className="center" style={{ fontWeight: 700, color: totalEfficiency === null ? 'var(--text3)' : Number(totalEfficiency) >= 10 ? 'var(--green)' : Number(totalEfficiency) >= 5 ? 'var(--amber)' : 'var(--red)' }}>
+                                {totalEfficiency === null ? '-' : `${totalEfficiency}%`}
+                              </td>
+                              <td className="center" style={{ fontWeight: 700, color: totalAch !== null ? achColor(totalAch) : undefined }}>
+                                {totalAch !== null ? `${totalAch}%` : '-'}
+                              </td>
+                            </>
+                          );
+                        })()}
                       </tr>
                     </tbody>
                   </table>
