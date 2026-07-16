@@ -509,7 +509,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                         (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
                         (d['Enrolled'] || 0) + (d['Removed'] || 0);
                     }, 0);
-                    return (((inq - sumStages) / inq) * 100).toFixed(1);
+                    return inq - sumStages;
                   })();
                   return (
                     <>
@@ -563,12 +563,12 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                         <div style={{
                           fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 12,
                           color: varianceTotalTeam === null ? 'var(--text3)'
-                            : Number(varianceTotalTeam) < 0 ? 'var(--red)'
-                            : Number(varianceTotalTeam) > 20 ? 'var(--amber)'
+                            : varianceTotalTeam < 0 ? 'var(--red)'
+                            : varianceTotalTeam > 5 ? 'var(--amber)'
                             : 'var(--green)',
                           width: 36, textAlign: 'right',
                         }}>
-                          {varianceTotalTeam === null ? '-' : `${varianceTotalTeam}%`}
+                          {varianceTotalTeam === null ? '-' : `${varianceTotalTeam}`}
                         </div>
                       </div>
                     </>

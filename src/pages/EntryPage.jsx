@@ -26,7 +26,7 @@ function calcVariance(courseData) {
   const enrolled    = courseData?.['Enrolled'] || 0;
   const removed     = courseData?.['Removed'] || 0;
   const sumStages   = leadC + leadCo + prospect + hotProspect + appSent + appReceived + enrolled + removed;
-  return (((inquiry - sumStages) / inquiry) * 100).toFixed(1);
+  return inquiry - sumStages;
 }
 
 function stageColorByName(name, allStages) {
@@ -491,7 +491,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                             ? calcForecast(data[course.name])
                             : calcVariance(data[course.name]);
                           const display = calcValue === null ? '-'
-                            : stage.name === 'Variance' ? `${calcValue}%`
+                            : stage.name === 'Variance' ? `${calcValue}`
                             : calcValue;
                           return (
                             <td key={stage.name} style={{ textAlign: 'center' }}>
@@ -499,8 +499,8 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                 fontFamily: 'var(--mono)', fontWeight: 600, fontSize: 12,
                                 color: stage.name === 'Variance'
                                   ? (calcValue === null ? 'var(--text3)'
-                                    : Number(calcValue) < 0 ? 'var(--red)'
-                                    : Number(calcValue) > 20 ? 'var(--amber)'
+                                    : calcValue < 0 ? 'var(--red)'
+                                    : calcValue > 5 ? 'var(--amber)'
                                     : 'var(--green)')
                                   : 'var(--text)',
                               }}>
@@ -565,15 +565,22 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                   onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
                                 >−</button>
                               )}
-                              <input
-                                className="entry-input"
-                                type="number"
-                                min="0"
-                                value={data[course.name]?.[stage.name] || ''}
-                                placeholder="0"
-                                onChange={e => handleInput(course.name, stage.name, e.target.value)}
-                                style={{ width: 44, borderRadius: isInquiry ? '4px 0 0 4px' : 0, borderLeft: isInquiry ? undefined : 'none', borderRight: 'none', textAlign: 'center' }}
-                              />
+                              {(() => {
+                                const inquiryLocked = isInquiry && !(appUser?.role === 'admin' && editMode);
+                                return (
+                                  <input
+                                    className="entry-input"
+                                    type="number"
+                                    min="0"
+                                    value={data[course.name]?.[stage.name] || ''}
+                                    placeholder="0"
+                                    onChange={e => handleInput(course.name, stage.name, e.target.value)}
+                                    readOnly={inquiryLocked}
+                                    disabled={inquiryLocked}
+                                    style={{ width: 44, borderRadius: isInquiry ? '4px 0 0 4px' : 0, borderLeft: isInquiry ? undefined : 'none', borderRight: 'none', textAlign: 'center', cursor: inquiryLocked ? 'default' : undefined, background: inquiryLocked ? 'var(--surface2)' : undefined, opacity: inquiryLocked ? 1 : undefined }}
+                                  />
+                                );
+                              })()}
                               <button
                                 onClick={() => handleInput(course.name, stage.name, val + 1)}
                                 style={{
@@ -657,13 +664,13 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                               (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
                               (d['Enrolled'] || 0) + (d['Removed'] || 0);
                           }, 0);
-                          return (((totalInquiry - totalStages) / totalInquiry) * 100).toFixed(1);
+                          return totalInquiry - totalStages;
                         })();
                         const pvColor = pv === null ? 'var(--text3)'
-                          : Number(pv) < 0 ? 'var(--red)'
-                          : Number(pv) > 20 ? 'var(--amber)'
+                          : pv < 0 ? 'var(--red)'
+                          : pv > 5 ? 'var(--amber)'
                           : 'var(--green)';
-                        return <td key={stage.name} style={{ ...totalTdBase, color: pvColor }}>{pv === null ? '-' : `${pv}%`}</td>;
+                        return <td key={stage.name} style={{ ...totalTdBase, color: pvColor }}>{pv === null ? '-' : `${pv}`}</td>;
                       }
                       if (stage.name === 'Target') {
                         return <td key={stage.name} style={{ ...totalTdBase, color: '#166534' }}>{pillarTargetTotal(pillar) || '-'}</td>;
@@ -709,9 +716,9 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                           (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
                           (d['Enrolled'] || 0) + (d['Removed'] || 0);
                       }, 0);
-                      return (((totalInquiry - totalStages) / totalInquiry) * 100).toFixed(1);
+                      return totalInquiry - totalStages;
                     })();
-                    return <td key={stage.name} style={grandTdStyle}>{gv === null ? '-' : `${gv}%`}</td>;
+                    return <td key={stage.name} style={grandTdStyle}>{gv === null ? '-' : `${gv}`}</td>;
                   }
                   if (stage.name === 'Target') {
                     return <td key={stage.name} style={{ ...grandTdStyle, color: '#4ade80' }}>{grandTargetTotal() || '-'}</td>;

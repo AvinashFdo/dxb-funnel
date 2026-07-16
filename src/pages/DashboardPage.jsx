@@ -116,7 +116,7 @@ function FunnelChart({ data, stages, accessibleCourses, totalTarget, isMobile })
         (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
         (d['Enrolled'] || 0) + (d['Removed'] || 0);
     }, 0);
-    return (((inquiryTotal - sumStages) / inquiryTotal) * 100).toFixed(1);
+    return inquiryTotal - sumStages;
   })();
   const forecastColor = getStageColor(8);
   const removedColor = '#78716c';
@@ -236,12 +236,12 @@ function FunnelChart({ data, stages, accessibleCourses, totalTarget, isMobile })
             <div style={{
               fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 12,
               color: varianceTotal === null ? 'var(--text3)'
-                : Number(varianceTotal) < 0 ? 'var(--red)'
-                : Number(varianceTotal) > 20 ? 'var(--amber)'
+                : varianceTotal < 0 ? 'var(--red)'
+                : varianceTotal > 5 ? 'var(--amber)'
                 : 'var(--green)',
               width: 36, textAlign: 'right',
             }}>
-              {varianceTotal === null ? '-' : `${varianceTotal}%`}
+              {varianceTotal === null ? '-' : `${varianceTotal}`}
             </div>
           </div>
         </div>
