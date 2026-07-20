@@ -116,9 +116,11 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
     if (teamSelectedPillar) list = list.filter(c => c.pillar === teamSelectedPillar);
     if (teamSelectedEmail) {
       const userRecord = users.find(u => u.email === teamSelectedEmail);
-      if (userRecord && userRecord.role !== 'admin') {
+      if (userRecord) {
         const userCourseIds = userRecord.courses || [];
-        list = list.filter(c => userCourseIds.includes(c.id));
+        if (userCourseIds.length > 0) {
+          list = list.filter(c => userCourseIds.includes(c.id));
+        }
       }
     }
     return list;
@@ -211,7 +213,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
   if (teamSelectedEmail && teamSelectedCourseId) {
     summaryTitle = `${selectedMemberName} - ${selectedCourseName}`;
   } else if (teamSelectedEmail) {
-    summaryTitle = `${selectedMemberName} - course breakdown`;
+    summaryTitle = `${selectedMemberName} - program breakdown`;
   }
 
   const isFiltered = !!(teamSelectedEmail || teamSelectedCourseId || teamSelectedPillar);
@@ -222,7 +224,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
     const parts = [];
     if (selectedMemberName) parts.push(selectedMemberName); else parts.push('All Members');
     if (teamSelectedPillar) parts.push(teamSelectedPillar); else parts.push('All Pillars');
-    if (selectedCourseName) parts.push(selectedCourseName); else parts.push('All Courses');
+    if (selectedCourseName) parts.push(selectedCourseName); else parts.push('All Programs');
     parts.push(`${month} ${year}`);
     return `Showing: ${parts.join(' · ')}`;
   })();
@@ -320,7 +322,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                 minWidth: 160,
               }}
             >
-              <option value="">All Courses</option>
+              <option value="">All Programs</option>
               {(() => {
                 let list;
                 if (!teamSelectedEmail) {
@@ -659,10 +661,12 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                     <table className="summary-table">
                       <thead>
                         <tr>
-                          <th style={{ textAlign: 'left', paddingLeft: 16 }}>Course</th>
+                          <th style={{ textAlign: 'left', paddingLeft: 16 }}>Program</th>
                           {breakdownStages.map(s => (
                             <th key={s.name} className="center">{s.name}</th>
                           ))}
+                          <th className="center">Forecast</th>
+                          <th className="center">Variance</th>
                           <th className="center">Target</th>
                           <th className="center">Achievement</th>
                         </tr>
@@ -673,12 +677,28 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                           const courseTarget = (targets || []).find(t => t.courseId === c.id)?.target || 0;
                           const enrolled = d['Enrolled'] || 0;
                           const pct = courseTarget > 0 ? Math.round((enrolled / courseTarget) * 100) : null;
+                          const courseForecast = calcForecast(d);
+                          const inq = d['Inquiry'] || 0;
+                          const courseVariance = inq === 0 ? null : inq - (
+                            (d['Lead (Contacted)'] || 0) +
+                            (d['Lead Connected'] || 0) +
+                            (d['Prospect'] || 0) +
+                            (d['Hot Prospect'] || 0) +
+                            (d['Application Sent'] || 0) +
+                            (d['Application Received'] || 0) +
+                            (d['Enrolled'] || 0) +
+                            (d['Removed'] || 0)
+                          );
                           return (
                             <tr key={c.id}>
                               <td style={{ paddingLeft: 16, fontWeight: 500 }}>{c.name}</td>
                               {breakdownStages.map(s => (
-                                <td key={s.name} className="center">{d[s.name] || '-'}</td>
+                                <td key={s.name} className="center" style={s.name === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{d[s.name] || '-'}</td>
                               ))}
+                              <td className="center">{courseForecast || '-'}</td>
+                              <td className="center" style={{ fontWeight: 700, color: courseVariance === null ? 'var(--text3)' : courseVariance < 0 ? 'var(--red)' : courseVariance > 5 ? 'var(--amber)' : 'var(--green)' }}>
+                                {courseVariance === null ? '-' : courseVariance}
+                              </td>
                               <td className="center">{courseTarget || '-'}</td>
                               <td className="center" style={{ fontWeight: 700, color: pct !== null ? achColor(pct) : undefined }}>
                                 {pct !== null ? `${pct}%` : '-'}
@@ -708,12 +728,12 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                       <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)', paddingLeft: 20, marginBottom: 12 }}>
                         {selectedCourse?.name}
                         <span style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 400, marginLeft: 8 }}>
-                          - per member breakdown
+                          - per member program breakdown
                         </span>
                       </div>
                       {courseMembers.length === 0 ? (
                         <div style={{ padding: '24px 16px', color: 'var(--text3)', fontSize: 13, textAlign: 'center' }}>
-                          No entries for this course yet
+                          No entries for this program yet
                         </div>
                       ) : (
                         <table className="summary-table">
@@ -742,7 +762,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                                   </div>
                                 </td>
                                 {breakdownStages.map(s => (
-                                  <td key={s.name} className="center">{m.courseData[s.name] || '-'}</td>
+                                  <td key={s.name} className="center" style={s.name === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{m.courseData[s.name] || '-'}</td>
                                 ))}
                                 <td className="center">{courseTarget || '-'}</td>
                               </tr>
@@ -751,7 +771,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                               <td style={{ paddingLeft: 16 }}>Total</td>
                               {breakdownStages.map(s => {
                                 const sum = courseMembers.reduce((a, m) => a + (m.courseData[s.name] || 0), 0);
-                                return <td key={s.name} className="center">{sum || '-'}</td>;
+                                return <td key={s.name} className="center" style={s.name === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{sum || '-'}</td>;
                               })}
                               <td className="center">{courseTarget || '-'}</td>
                             </tr>
@@ -942,7 +962,7 @@ function exportTeamCSV(teamEntries, filteredCourses, visibleStages,
     const payload = entry?.payload || {};
     const userRecord = users.find(u => u.email === teamSelectedEmail);
     const memberName = userRecord?.name || teamSelectedEmail;
-    const headers = ['Course', 'Pillar', ...stageNames, 'Target'];
+    const headers = ['Program', 'Pillar', ...stageNames, 'Target'];
     const rows = filteredCourses.map(c => {
       const target = (targets || []).find(t => t.courseId === c.id)?.target || 0;
       return [c.name, c.pillar,
@@ -956,7 +976,7 @@ function exportTeamCSV(teamEntries, filteredCourses, visibleStages,
       : '';
     downloadCSV(csv, `DXB_Team_${memberName.replace(/\s+/g, '-')}${coursePart}_${year}-${month}.csv`);
   } else {
-    const headers = ['Member', 'Course', 'Pillar', ...stageNames, 'Target'];
+    const headers = ['Member', 'Program', 'Pillar', ...stageNames, 'Target'];
     const rows = [];
     const activeEmails = new Set(users.map(u => u.email));
     Object.entries(teamEntries)

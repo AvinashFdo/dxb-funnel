@@ -41,6 +41,7 @@ function App() {
   const [teamSelectedCourseId, setTeamSelectedCourseId] = useState(null);
   const [teamSelectedEmail, setTeamSelectedEmail] = useState(null);
   const [teamSelectedPillar, setTeamSelectedPillar] = useState(null);
+  const [viewMode, setViewMode] = useState('default');
 
   const handleExport = () => {
     if (currentPage === 'dashboard') {
@@ -211,15 +212,20 @@ function App() {
   // ── Render app shell ──────────────────────────────────────────────────────
   const intake = { month, year, setMonth, setYear };
 
+  const effectiveUser = viewMode === 'user' &&
+    (appUser?.role === 'admin' || appUser?.role === 'manager')
+    ? { ...appUser, role: 'user' }
+    : appUser;
+
   const page = (() => {
     switch (currentPage) {
-      case 'dashboard': return <DashboardPage appUser={appUser} intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} />;
+      case 'dashboard': return <DashboardPage appUser={effectiveUser} intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} />;
       case 'team':      return <TeamPage      intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} teamSelectedCourseId={teamSelectedCourseId} onTeamCourseFilter={setTeamSelectedCourseId} teamSelectedEmail={teamSelectedEmail} onTeamMemberFilter={(email) => { setTeamSelectedEmail(email); setTeamSelectedCourseId(null); setTeamSelectedPillar(null); }} teamSelectedPillar={teamSelectedPillar} onTeamPillarFilter={setTeamSelectedPillar} />;
       case 'admin':
         return appUser.role === 'admin'
           ? <AdminPage appUser={appUser} courses={courses} />
-          : <EntryPage appUser={appUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} />;
-      default:          return <EntryPage     appUser={appUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} />;
+          : <EntryPage appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={setViewMode} realRole={appUser?.role} />;
+      default:          return <EntryPage     appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={setViewMode} realRole={appUser?.role} />;
     }
   })();
 
@@ -233,9 +239,11 @@ function App() {
       <SubBar
         currentPage={currentPage}
         onNavigate={navigate}
-        appUser={appUser}
+        appUser={effectiveUser}
         intake={intake}
         onExport={handleExport}
+        viewMode={viewMode}
+        realRole={appUser?.role}
       />
       <main className="main-content" style={{ paddingTop: currentPage === 'admin' ? 56 : isMobile ? 152 : 104 }}>
         {page}

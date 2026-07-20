@@ -109,7 +109,7 @@ export default function TopBar({ currentPage, onNavigate, appUser }) {
               fontWeight: 600,
               textTransform: 'uppercase',
               letterSpacing: '0.05em',
-              color: appUser?.role === 'admin' ? '#F59E0B' : '#3B82F6',
+              color: { admin: '#F59E0B', manager: '#7c3aed', user: '#3B82F6' }[appUser?.role] || '#3B82F6',
             }}>
               {appUser?.role || 'user'}
             </div>

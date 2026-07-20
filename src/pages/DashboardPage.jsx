@@ -353,7 +353,7 @@ function PillarPanel({ data, accessibleCourses, targets }) {
                       {pl}
                     </td>
                     {['Inquiry', 'Prospect', 'Application Sent', 'Enrolled'].map(s => (
-                      <td key={s} className="center">{plStTotal(data, pl, s, accessibleCourses) || '-'}</td>
+                      <td key={s} className="center" style={s === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{plStTotal(data, pl, s, accessibleCourses) || '-'}</td>
                     ))}
                     <td className="center">{pillarTarget || '-'}</td>
                     <td className="center" style={{ fontWeight: 700, color: pct !== null ? achColor(pct) : undefined }}>
@@ -365,7 +365,7 @@ function PillarPanel({ data, accessibleCourses, targets }) {
               <tr className="total-row">
                 <td style={{ paddingLeft: 16 }}>Total</td>
                 {['Inquiry', 'Prospect', 'Application Sent', 'Enrolled'].map(s => (
-                  <td key={s} className="center">{stTotal(data, s, accessibleCourses) || '-'}</td>
+                  <td key={s} className="center" style={s === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{stTotal(data, s, accessibleCourses) || '-'}</td>
                 ))}
                 <td className="center">{totalTarget || '-'}</td>
                 <td className="center" style={{ fontWeight: 700, color: totalTarget > 0 ? achColor(Math.round((totalEnrolled / totalTarget) * 100)) : undefined }}>
@@ -508,7 +508,7 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
                 minWidth: 160,
               }}
             >
-            <option value="">All Courses</option>
+            <option value="">All Programs</option>
             {(courses || [])
               .filter(c => {
                 if (appUser?.role !== 'admin') {
@@ -595,7 +595,12 @@ function CourseSummary({ data, accessibleCourses, targets }) {
     const enrolled  = cd['Enrolled'] || 0;
     const target    = (targets || []).find(t => t.courseId === c.id)?.target || 0;
     const ach       = target > 0 ? Math.round((enrolled / target) * 100) : null;
-    return { c, inquiry, leads, prospects, apps, forecast, enrolled, target, ach };
+    const sumStages = (cd['Lead (Contacted)'] || 0) + (cd['Lead Connected'] || 0) +
+      (cd['Prospect'] || 0) + (cd['Hot Prospect'] || 0) +
+      (cd['Application Sent'] || 0) + (cd['Application Received'] || 0) +
+      (cd['Enrolled'] || 0) + (cd['Removed'] || 0);
+    const variance  = inquiry === 0 ? null : inquiry - sumStages;
+    return { c, inquiry, leads, prospects, apps, forecast, enrolled, target, ach, sumStages, variance };
   });
 
   const totals = rows.reduce((a, r) => ({
@@ -606,23 +611,25 @@ function CourseSummary({ data, accessibleCourses, targets }) {
     forecast:  a.forecast  + r.forecast,
     enrolled:  a.enrolled  + r.enrolled,
     target:    a.target    + r.target,
-  }), { inquiry: 0, leads: 0, prospects: 0, apps: 0, forecast: 0, enrolled: 0, target: 0 });
+    sumStages: a.sumStages + r.sumStages,
+  }), { inquiry: 0, leads: 0, prospects: 0, apps: 0, forecast: 0, enrolled: 0, target: 0, sumStages: 0 });
 
   const totalAch = totals.target > 0 ? Math.round((totals.enrolled / totals.target) * 100) : null;
+  const totalVariance = totals.inquiry === 0 ? null : totals.inquiry - totals.sumStages;
 
   const fmt = (v) => v || '-';
 
   return (
     <div className="card" style={{ marginTop: 16 }}>
       <div className="card-header">
-        <span className="card-title">Course Summary</span>
+        <span className="card-title">Program Summary</span>
       </div>
       <div className="card-body" style={{ padding: '12px 0 0' }}>
         <div style={{ overflowX: 'auto' }}>
           <table className="summary-table" style={{ fontSize: 12 }}>
             <thead>
               <tr>
-                <th style={{ textAlign: 'left', paddingLeft: 16 }}>Course</th>
+                <th style={{ textAlign: 'left', paddingLeft: 16 }}>Program</th>
                 <th style={{ textAlign: 'left' }}>Pillar</th>
                 <th className="center">Inquiry</th>
                 <th className="center">Leads</th>
@@ -632,10 +639,11 @@ function CourseSummary({ data, accessibleCourses, targets }) {
                 <th className="center">Enrolled</th>
                 <th className="center">Target</th>
                 <th className="center">Achievement</th>
+                <th className="center">Variance</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map(({ c, inquiry, leads, prospects, apps, forecast, enrolled, target, ach }) => (
+              {rows.map(({ c, inquiry, leads, prospects, apps, forecast, enrolled, target, ach, variance }) => (
                 <tr key={c.id}>
                   <td style={{ paddingLeft: 16 }}>{c.name}</td>
                   <td>
@@ -650,10 +658,13 @@ function CourseSummary({ data, accessibleCourses, targets }) {
                   <td className="center">{fmt(prospects)}</td>
                   <td className="center">{fmt(apps)}</td>
                   <td className="center">{fmt(forecast)}</td>
-                  <td className="center">{fmt(enrolled)}</td>
+                  <td className="center" style={{ color: 'var(--green)', fontWeight: 700 }}>{fmt(enrolled)}</td>
                   <td className="center">{fmt(target)}</td>
                   <td className="center" style={{ fontWeight: 700, color: ach !== null ? achColor(ach) : undefined }}>
                     {ach !== null ? `${ach}%` : '-'}
+                  </td>
+                  <td className="center" style={{ fontWeight: 700, color: variance === null ? 'var(--text3)' : variance < 0 ? 'var(--red)' : variance > 5 ? 'var(--amber)' : 'var(--green)' }}>
+                    {variance === null ? '-' : variance}
                   </td>
                 </tr>
               ))}
@@ -664,10 +675,13 @@ function CourseSummary({ data, accessibleCourses, targets }) {
                 <td className="center">{fmt(totals.prospects)}</td>
                 <td className="center">{fmt(totals.apps)}</td>
                 <td className="center">{fmt(totals.forecast)}</td>
-                <td className="center">{fmt(totals.enrolled)}</td>
+                <td className="center" style={{ color: 'var(--green)', fontWeight: 700 }}>{fmt(totals.enrolled)}</td>
                 <td className="center">{fmt(totals.target)}</td>
                 <td className="center" style={{ fontWeight: 700, color: totalAch !== null ? achColor(totalAch) : undefined }}>
                   {totalAch !== null ? `${totalAch}%` : '-'}
+                </td>
+                <td className="center" style={{ fontWeight: 700, color: totalVariance === null ? 'var(--text3)' : totalVariance < 0 ? 'var(--red)' : totalVariance > 5 ? 'var(--amber)' : 'var(--green)' }}>
+                  {totalVariance === null ? '-' : totalVariance}
                 </td>
               </tr>
             </tbody>
@@ -684,7 +698,7 @@ function exportCSV(data, accessibleCourses, visibleStages, targets,
     ? accessibleCourses.filter(c => c.id === selectedCourseId)
     : accessibleCourses;
 
-  const headers = ['Pillar', 'Course',
+  const headers = ['Pillar', 'Program',
     ...visibleStages.map(s => s.name), 'Target'];
 
   const rows = exportCourses.map(c => {

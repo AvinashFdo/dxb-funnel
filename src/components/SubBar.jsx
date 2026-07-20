@@ -1,7 +1,7 @@
 import { MONTHS } from '../constants';
 import { useIsMobile } from '../hooks/useIsMobile';
 
-export default function SubBar({ currentPage, onNavigate, appUser, intake, onExport }) {
+export default function SubBar({ currentPage, onNavigate, appUser, intake, onExport, viewMode, realRole }) {
   const isMobile = useIsMobile();
 
   if (currentPage === 'admin') return null;
@@ -12,10 +12,14 @@ export default function SubBar({ currentPage, onNavigate, appUser, intake, onExp
   const YEARS = [];
   for (let y = START_YEAR; y <= CY + 1; y++) YEARS.push(y);
 
+  const entryLabel = (realRole === 'admin' || realRole === 'manager') && viewMode !== 'user'
+    ? 'Team Entry'
+    : 'My Entry';
+
   const tabs = [
-    { id: 'entry',     label: 'My Entry' },
+    { id: 'entry',     label: entryLabel },
     { id: 'dashboard', label: 'My Dashboard' },
-    ...(appUser?.role === 'admin' ? [{ id: 'team', label: 'Team Dashboard' }] : []),
+    ...((appUser?.role === 'admin' || appUser?.role === 'manager') ? [{ id: 'team', label: 'Team Dashboard' }] : []),
   ];
 
   const tabRow = (

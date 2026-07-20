@@ -87,4 +87,19 @@ export const STAGE_TEXT_COLORS = [
   '#fff', '#fff', '#fff', '#fff', '#fff', '#fff', '#fff', '#fff',
 ];
 
-export const ADMIN_EMAILS = ['tech2@nexteducationgroup.com'];
+export const ADMIN_EMAILS = [
+  'tech2@nexteducationgroup.com',
+  'avinash@nexteducationgroup.com',
+];
+
+export const ROLES = {
+  admin:   'admin',
+  manager: 'manager',
+  user:    'user',
+};
+
+export const ROLE_LABELS = {
+  admin:   'Admin',
+  manager: 'Manager',
+  user:    'User',
+};

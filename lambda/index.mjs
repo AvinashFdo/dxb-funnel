@@ -505,15 +505,18 @@ async function sendReminders() {
       return;
     }
 
-    const now = new Date();
-    const month = now.getMonth(); // 0-based
-    const year = now.getFullYear();
-    const intakeMonth = month < 4 ? 'Feb' : month < 8 ? 'Jun' : 'Oct';
+    const intakeSetting = await getSetting('current-intake');
+    if (!intakeSetting?.value?.month || !intakeSetting?.value?.year) {
+      console.log('No current-intake setting found - skipping reminders');
+      return { success: true, skipped: true };
+    }
+    const intakeMonth = intakeSetting.value.month;
+    const year = intakeSetting.value.year;
     const intakeLabel = `${intakeMonth} ${year}`;
-    const todayStr = now.toISOString().slice(0, 10); // YYYY-MM-DD
+    const todayStr = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
 
     const usersRes = await ddb.send(new ScanCommand({ TableName: USERS_TABLE }));
-    const users = (usersRes.Items || []).filter(u => u.role !== 'admin' && !u.disabled);
+    const users = (usersRes.Items || []).filter(u => u.role !== 'admin' && u.role !== 'manager' && !u.disabled);
 
     const token = await getGraphToken();
 

@@ -103,7 +103,7 @@ export default function AdminPage({ appUser, courses }) {
   const handleAdd = async () => {
     const { name, emailPrefix, role, courses: selectedCourses } = addForm;
     if (!name.trim() || !emailPrefix.trim()) return flash('error', 'Name and email are required');
-    if (role !== 'admin' && selectedCourses.length === 0) return flash('error', 'Select at least one course');
+    if (role !== 'admin' && selectedCourses.length === 0) return flash('error', 'Select at least one program');
     const email = `${emailPrefix.trim().toLowerCase()}@nexteducationgroup.com`;
     if (users.find(u => u.email === email)) return flash('error', 'User already exists');
     try {
@@ -380,12 +380,13 @@ export default function AdminPage({ appUser, courses }) {
                           onChange={e => setEditForm(f => ({ ...f, role: e.target.value }))}
                         >
                           <option value="user">User</option>
+                          <option value="manager">Manager</option>
                           <option value="admin">Admin</option>
                         </select>
                       </div>
-                      {editForm.role !== 'admin' && (
+                      {editForm.role !== '' && (
                         <div>
-                          <div className="form-label">Course Access</div>
+                          <div className="form-label">Program Access</div>
                           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
                             {PILLAR_LIST.map(pillar => {
                               const pillarCourses = coursesByPillar[pillar] || [];
@@ -448,14 +449,19 @@ export default function AdminPage({ appUser, courses }) {
                       </div>
                       <div className="user-card-email">{u.email}</div>
                       <div className="user-card-pillars">
-                        {u.role === 'admin' ? (
+                        {u.role === 'admin' && (!u.courses || u.courses.length === 0) ? (
                           <span className="badge badge-blue">Full Access</span>
                         ) : (
                           <span className="badge badge-gray">
-                            {courseCount} course{courseCount !== 1 ? 's' : ''}{pillarCount > 0 ? ` across ${pillarCount} pillar${pillarCount !== 1 ? 's' : ''}` : ''}
+                            {courseCount} program{courseCount !== 1 ? 's' : ''}{pillarCount > 0 ? ` across ${pillarCount} pillar${pillarCount !== 1 ? 's' : ''}` : ''}
                           </span>
                         )}
-                        <span className="badge badge-gray" style={{ marginLeft: 4 }}>
+                        <span className="badge" style={{
+                          marginLeft: 4,
+                          background: ({ admin: '#F59E0B', manager: '#7c3aed', user: '#3B82F6' }[u.role] || '#3B82F6') + '22',
+                          color: { admin: '#F59E0B', manager: '#7c3aed', user: '#3B82F6' }[u.role] || '#3B82F6',
+                          border: `1px solid ${({ admin: '#F59E0B', manager: '#7c3aed', user: '#3B82F6' }[u.role] || '#3B82F6')}44`,
+                        }}>
                           {u.role}
                         </span>
                       </div>
@@ -543,12 +549,13 @@ export default function AdminPage({ appUser, courses }) {
                   onChange={e => setAddForm(f => ({ ...f, role: e.target.value }))}
                 >
                   <option value="user">User</option>
+                  <option value="manager">Manager</option>
                   <option value="admin">Admin</option>
                 </select>
               </div>
-              {addForm.role !== 'admin' && (
+              {addForm.role !== '' && (
                 <div className="form-group">
-                  <label className="form-label">Course Access</label>
+                  <label className="form-label">Program Access</label>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
                     {PILLAR_LIST.map(pillar => {
                       const pillarCourses = coursesByPillar[pillar] || [];

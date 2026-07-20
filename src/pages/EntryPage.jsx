@@ -1,6 +1,6 @@
 ﻿import React, { useState, useEffect, useRef } from 'react';
 import { PILLAR_LIST, PILLAR_COLORS, getStageColor } from '../constants';
-import { getData, saveData, addStage, updateStage, deleteStage, addCourse, updateCourse, deleteCourse, setTarget } from '../api';
+import { getData, saveData, addStage, updateStage, deleteStage, addCourse, updateCourse, deleteCourse, setTarget, getTeamData } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
 const CALCULATED_STAGES = ['Forecast', 'Variance'];
@@ -49,7 +49,7 @@ function formatStageName(name) {
   );
 }
 
-export default function EntryPage({ appUser, intake, stages, refreshStages, courses, refreshCourses, targets, refreshTargets }) {
+export default function EntryPage({ appUser, intake, stages, refreshStages, courses, refreshCourses, targets, refreshTargets, viewMode, onViewModeChange, realRole }) {
   const { month, year } = intake;
   const isMobile = useIsMobile();
   const [data, setData]         = useState({});
@@ -69,7 +69,13 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [newCourseName, setNewCourseName]           = useState('');
   const [localTargets, setLocalTargets]             = useState({});
 
-  const userCourseIds = appUser?.role === 'admin'
+  const isAdminOrManager = appUser?.role === 'admin' || appUser?.role === 'manager';
+
+  const pageSubtitle = isAdminOrManager
+    ? `Aggregated · ${month} ${year} intake`
+    : `${appUser?.name} · ${month} ${year} intake`;
+
+  const userCourseIds = isAdminOrManager
     ? null
     : (appUser?.courses || []);
 
@@ -91,13 +97,33 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
 
   useEffect(() => {
     if (!appUser?.email) return;
-    getData(appUser.email, year, month)
-      .then(res => {
-        setData(res?.payload || {});
-      })
-      .catch(() => setData({}))
-      .finally(() => setLoading(false));
-  }, [appUser?.email, year, month]);
+    setLoading(true);
+    if (isAdminOrManager) {
+      getTeamData(year, month)
+        .then(res => {
+          const agg = {};
+          Object.values(res || {}).forEach(entry => {
+            const payload = entry?.payload || {};
+            Object.entries(payload).forEach(([course, stageMap]) => {
+              if (!agg[course]) agg[course] = {};
+              Object.entries(stageMap).forEach(([stage, val]) => {
+                agg[course][stage] = (agg[course][stage] || 0) + (val || 0);
+              });
+            });
+          });
+          setData(agg);
+        })
+        .catch(() => setData({}))
+        .finally(() => setLoading(false));
+    } else {
+      getData(appUser.email, year, month)
+        .then(res => {
+          setData(res?.payload || {});
+        })
+        .catch(() => setData({}))
+        .finally(() => setLoading(false));
+    }
+  }, [appUser?.email, isAdminOrManager, year, month]);
 
   const triggerSave = (newData) => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -203,7 +229,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
 
   useEffect(() => {
     const handler = () => {
-      const headers = ['Pillar', 'Course',
+      const headers = ['Pillar', 'Program',
         ...visibleStages.map(s => s.name), 'Target'];
       const rows = [];
       PILLAR_LIST.forEach(pillar => {
@@ -244,14 +270,44 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
       <div className="page-header">
         <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'flex-start' : 'center', justifyContent: 'space-between', gap: isMobile ? 8 : 0 }}>
           <div>
-            <div className="page-title">My Entry</div>
+            <div className="page-title">
+              {(realRole === 'admin' || realRole === 'manager') && viewMode !== 'user' ? 'Team Entry' : 'My Entry'}
+            </div>
             <div className="page-subtitle">
-              {appUser?.name} · {month} {year} intake
+              {pageSubtitle}
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div className={`save-status ${saveStatus}`}>{saveLabel}</div>
-            {appUser?.role !== 'admin' && (
+            {!isAdminOrManager && <div className={`save-status ${saveStatus}`}>{saveLabel}</div>}
+            {(realRole === 'admin' || realRole === 'manager') &&
+              (appUser?.courses || []).length > 0 && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: viewMode === 'user' ? 'var(--accent)' : 'var(--text2)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                  My User View
+                </span>
+                <div style={{ position: 'relative', width: 36, height: 20 }}>
+                  <input
+                    type="checkbox"
+                    checked={viewMode === 'user'}
+                    onChange={e => onViewModeChange(e.target.checked ? 'user' : 'default')}
+                    style={{ opacity: 0, width: 0, height: 0, position: 'absolute' }}
+                  />
+                  <span style={{
+                    position: 'absolute', inset: 0,
+                    background: viewMode === 'user' ? 'var(--accent)' : 'var(--border2)',
+                    borderRadius: 10, transition: 'background 0.2s', cursor: 'pointer',
+                  }} />
+                  <span style={{
+                    position: 'absolute', width: 16, height: 16,
+                    background: 'white', borderRadius: '50%',
+                    top: 2, left: viewMode === 'user' ? 18 : 2,
+                    transition: 'left 0.2s',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }} />
+                </div>
+              </label>
+            )}
+            {!isAdminOrManager && (appUser?.role === 'user' || (appUser?.role === 'manager' && (appUser?.courses || []).length > 0)) && (
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={handleConfirmUpdate}
@@ -309,7 +365,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                 <th style={isMobile
                   ? { background: 'var(--surface2)', boxShadow: '2px 0 4px rgba(0,0,0,0.08)' }
                   : {}
-                }>Course</th>
+                }>Program</th>
                 {editMode ? (
                   <>
                     {visibleStages.map((s) => (
@@ -417,7 +473,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                               <span style={{ color: course.active === false ? 'var(--text3)' : 'var(--text)' }}>{course.name}</span>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                                 <button
-                                  title={course.active === false ? 'Activate course' : 'Deactivate course'}
+                                  title={course.active === false ? 'Activate program' : 'Deactivate program'}
                                   style={{ background: 'none', border: 'none', cursor: 'pointer', color: course.active === false ? 'var(--text3)' : 'var(--accent)', padding: '2px 4px', borderRadius: 4, display: 'flex', alignItems: 'center' }}
                                   onClick={() => {
                                     updateCourse(course.id, { active: !course.active })
@@ -455,7 +511,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                   onMouseLeave={e => { e.currentTarget.style.color = '#fca5a5'; }}
                                   onClick={() => {
                                     setConfirmModal({
-                                      message: `Remove course "${course.name}"?`,
+                                      message: `Remove program "${course.name}"?`,
                                       onConfirm: () => {
                                         const newData = { ...data };
                                         delete newData[course.name];
@@ -546,6 +602,20 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                           );
                         }
 
+                        if (isAdminOrManager) {
+                          if (editMode && (stage.name === 'Inquiry' || stage.name === 'Target')) {
+                            // fall through to normal stepper rendering below
+                          } else {
+                            return (
+                              <td key={stage.name} style={{ textAlign: 'center' }}>
+                                <span style={{ fontFamily: 'var(--mono)', fontSize: 12, fontWeight: 600, color: 'var(--text)' }}>
+                                  {val || '-'}
+                                </span>
+                              </td>
+                            );
+                          }
+                        }
+
                         return (
                           <td key={stage.name}>
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -566,7 +636,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                 >−</button>
                               )}
                               {(() => {
-                                const inquiryLocked = isInquiry && !(appUser?.role === 'admin' && editMode);
+                                const inquiryLocked = isInquiry && !(realRole === 'admin' && editMode);
                                 return (
                                   <input
                                     className="entry-input"
@@ -617,7 +687,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                 if (e.key === 'Escape') { setAddingCoursePillar(null); setNewCourseName(''); }
                               }}
                               autoFocus
-                              placeholder="Course name..."
+                              placeholder="Program name..."
                             />
                             <button className="btn btn-primary btn-sm" onClick={() => handleAddCourse(pillar)}>Add</button>
                             <button className="btn btn-secondary btn-sm" onClick={() => { setAddingCoursePillar(null); setNewCourseName(''); }}>Cancel</button>
@@ -628,7 +698,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                             onMouseEnter={e => { e.currentTarget.style.color = 'var(--accent)'; }}
                             onMouseLeave={e => { e.currentTarget.style.color = 'var(--text3)'; }}
                             onClick={() => { setAddingCoursePillar(pillar); setNewCourseName(''); }}
-                          >+ Add Course</button>
+                          >+ Add Program</button>
                         )}
                       </td>
                     </tr>
