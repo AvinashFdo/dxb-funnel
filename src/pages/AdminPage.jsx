@@ -1,6 +1,6 @@
 ﻿import { useState, useEffect } from 'react';
 import { PILLAR_LIST, PILLAR_COLORS } from '../constants';
-import { getUsers, addUser, updateUser, deleteUser, getSetting, putSetting } from '../api';
+import { getUsers, addUser, updateUser, deleteUser, getSetting, putSetting, getBranches, addBranch, updateBranch, deleteBranch } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
 const AVATAR_PALETTE = ['#0C4A6E', '#2E6FA3', '#C2622D', '#3A7D5B', '#7C3AED', '#BE185D'];
@@ -18,7 +18,7 @@ function avatarColor(name) {
   return AVATAR_PALETTE[h % AVATAR_PALETTE.length];
 }
 
-const EMPTY_FORM = { name: '', emailPrefix: '', role: 'user', courses: [] };
+const EMPTY_FORM = { name: '', emailPrefix: '', role: 'user', courses: [], branchId: null };
 
 export default function AdminPage({ appUser, courses }) {
   const isMobile = useIsMobile();
@@ -33,6 +33,12 @@ export default function AdminPage({ appUser, courses }) {
   const [remindersLoading, setRemindersLoading] = useState(true);
   const [currentIntake, setCurrentIntake] = useState({ month: 'Jun', year: new Date().getFullYear() });
   const [intakeSettingLoading, setIntakeSettingLoading] = useState(true);
+  const [branches, setBranches]             = useState([]);
+  const [branchesLoading, setBranchesLoading] = useState(true);
+  const [showAddBranch, setShowAddBranch]   = useState(false);
+  const [addBranchName, setAddBranchName]   = useState('');
+  const [editBranchId, setEditBranchId]     = useState(null);
+  const [editBranchName, setEditBranchName] = useState('');
 
   const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
     acc[pillar] = (courses || [])
@@ -40,6 +46,10 @@ export default function AdminPage({ appUser, courses }) {
       .sort((a, b) => a.order - b.order);
     return acc;
   }, {});
+
+  const activeBranches = (branches || [])
+    .filter(b => b.active !== false)
+    .sort((a, b) => a.order - b.order);
 
   const flash = (type, text) => {
     setMsg({ type, text });
@@ -77,6 +87,18 @@ export default function AdminPage({ appUser, courses }) {
       .finally(() => setIntakeSettingLoading(false));
   }, []);
 
+  const loadBranches = () => {
+    setBranchesLoading(true);
+    getBranches()
+      .then(setBranches)
+      .catch(() => flash('error', 'Failed to load locations'))
+      .finally(() => setBranchesLoading(false));
+  };
+
+  useEffect(() => {
+    loadBranches();
+  }, []);
+
   const handleRemindersToggle = async (enabled) => {
     setRemindersEnabled(enabled);
     try {
@@ -101,13 +123,14 @@ export default function AdminPage({ appUser, courses }) {
 
   // ── Add user ────────────────────────────────────────────────────────────────
   const handleAdd = async () => {
-    const { name, emailPrefix, role, courses: selectedCourses } = addForm;
+    const { name, emailPrefix, role, courses: selectedCourses, branchId } = addForm;
     if (!name.trim() || !emailPrefix.trim()) return flash('error', 'Name and email are required');
     if (role !== 'admin' && selectedCourses.length === 0) return flash('error', 'Select at least one program');
+    if (!branchId) return flash('error', 'Please select a location.');
     const email = `${emailPrefix.trim().toLowerCase()}@nexteducationgroup.com`;
     if (users.find(u => u.email === email)) return flash('error', 'User already exists');
     try {
-      await addUser({ name: name.trim(), email, role, courses: selectedCourses, disabled: false });
+      await addUser({ name: name.trim(), email, role, courses: selectedCourses, disabled: false, branchId });
       flash('success', `${name} added`);
       setAddForm(EMPTY_FORM);
       setShowAdd(false);
@@ -124,10 +147,12 @@ export default function AdminPage({ appUser, courses }) {
       role: u.role,
       courses: u.courses || [],
       disabled: !!u.disabled,
+      branchId: u.branchId || null,
     });
   };
 
   const handleUpdate = async () => {
+    if (!editForm.branchId) return flash('error', 'Please select a location.');
     try {
       const { emailPrefix, ...rest } = editForm;
       const newEmail = (emailPrefix || '').trim().toLowerCase() + '@nexteducationgroup.com';
@@ -159,6 +184,54 @@ export default function AdminPage({ appUser, courses }) {
     } catch { flash('error', 'Failed to update user'); }
   };
 
+  // ── Add location ────────────────────────────────────────────────────────────
+  const handleAddBranch = async () => {
+    if (!addBranchName.trim()) return flash('error', 'Location name is required');
+    try {
+      const order = branches.length > 0 ? Math.max(...branches.map(b => b.order ?? 0)) + 1 : 0;
+      await addBranch({ name: addBranchName.trim(), order });
+      flash('success', `${addBranchName.trim()} added`);
+      setAddBranchName('');
+      setShowAddBranch(false);
+      loadBranches();
+    } catch { flash('error', 'Failed to add location'); }
+  };
+
+  // ── Rename location ──────────────────────────────────────────────────────────
+  const startEditBranch = (b) => {
+    setEditBranchId(b.id);
+    setEditBranchName(b.name);
+  };
+
+  const handleRenameBranch = async () => {
+    if (!editBranchName.trim()) return flash('error', 'Location name is required');
+    try {
+      await updateBranch(editBranchId, { name: editBranchName.trim() });
+      flash('success', 'Location updated');
+      setEditBranchId(null);
+      loadBranches();
+    } catch { flash('error', 'Failed to update location'); }
+  };
+
+  // ── Toggle location active ──────────────────────────────────────────────────
+  const handleToggleBranchActive = async (b) => {
+    try {
+      await updateBranch(b.id, { active: b.active === false });
+      flash('success', b.active === false ? 'Location activated' : 'Location deactivated');
+      loadBranches();
+    } catch { flash('error', 'Failed to update location'); }
+  };
+
+  // ── Delete location ──────────────────────────────────────────────────────────
+  const handleDeleteBranch = async (b) => {
+    if (!confirm(`Remove ${b.name}?`)) return;
+    try {
+      await deleteBranch(b.id);
+      flash('success', 'Location removed');
+      loadBranches();
+    } catch { flash('error', 'Failed to remove location'); }
+  };
+
   if (loading) {
     return (
       <div className="page-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 300 }}>
@@ -170,16 +243,9 @@ export default function AdminPage({ appUser, courses }) {
   return (
     <>
       <div className="page-header">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div>
-            <div className="page-title">User Management</div>
-            <div className="page-subtitle">
-              Authorised staff who can sign in to the DXB Funnel
-            </div>
-          </div>
-          <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
-            + Add User
-          </button>
+        <div className="page-title">User Management</div>
+        <div className="page-subtitle">
+          Authorised staff who can sign in to the DXB Funnel
         </div>
       </div>
 
@@ -315,6 +381,14 @@ export default function AdminPage({ appUser, courses }) {
           </div>
         </div>
 
+        <div className="two-col two-col-70-30">
+        <div>
+        <div className="section-header">
+          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)' }}>Users</div>
+          <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
+            + Add User
+          </button>
+        </div>
         <div className="user-list">
           {users.map(u => {
             const isMe      = u.email === appUser?.email;
@@ -383,6 +457,33 @@ export default function AdminPage({ appUser, courses }) {
                           <option value="manager">Manager</option>
                           <option value="admin">Admin</option>
                         </select>
+                      </div>
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label className="form-label">Location</label>
+                        {activeBranches.length === 0 ? (
+                          <div style={{ fontSize: 12, color: 'var(--text3)' }}>
+                            No locations available — add one in Manage Locations first
+                          </div>
+                        ) : (
+                          <>
+                            <select
+                              className="form-select"
+                              style={{ width: '100%' }}
+                              value={editForm.branchId || ''}
+                              onChange={e => setEditForm(f => ({ ...f, branchId: e.target.value || null }))}
+                            >
+                              <option value="">Select a location…</option>
+                              {activeBranches.map(b => (
+                                <option key={b.id} value={b.id}>{b.name}</option>
+                              ))}
+                            </select>
+                            {!editForm.branchId && (
+                              <div style={{ fontSize: 11, color: 'var(--amber)', marginTop: 4 }}>
+                                No location assigned yet — please select one.
+                              </div>
+                            )}
+                          </>
+                        )}
                       </div>
                       {editForm.role !== '' && (
                         <div>
@@ -464,6 +565,21 @@ export default function AdminPage({ appUser, courses }) {
                         }}>
                           {u.role}
                         </span>
+                        {(() => {
+                          const userBranch = branches.find(b => b.id === u.branchId);
+                          return userBranch ? (
+                            <span className="badge" style={{
+                              marginLeft: 4,
+                              background: '#0d948822',
+                              color: '#0d9488',
+                              border: '1px solid #0d948844',
+                            }}>
+                              {userBranch.name}
+                            </span>
+                          ) : (
+                            <span className="badge badge-gray" style={{ marginLeft: 4 }}>Unassigned</span>
+                          );
+                        })()}
                       </div>
                     </>
                   )}
@@ -473,7 +589,7 @@ export default function AdminPage({ appUser, courses }) {
                 <div className="user-card-actions" style={{ flexShrink: 0 }}>
                   {isEditing ? (
                     <>
-                      <button className="btn btn-primary btn-sm" onClick={handleUpdate}>Save</button>
+                      <button className="btn btn-primary btn-sm" onClick={handleUpdate} disabled={activeBranches.length === 0}>Save</button>
                       <button className="btn btn-secondary btn-sm" onClick={() => setEdit(null)}>Cancel</button>
                     </>
                   ) : (
@@ -506,6 +622,85 @@ export default function AdminPage({ appUser, courses }) {
             <div className="empty-state-text">No users yet. Add one above.</div>
           </div>
         )}
+        </div>
+
+        <div>
+          <div className="section-header">
+            <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)' }}>Locations</div>
+            <button className="btn btn-primary" onClick={() => setShowAddBranch(true)}>
+              + Add Location
+            </button>
+          </div>
+
+          {branchesLoading ? (
+            <div style={{ color: 'var(--text3)', fontSize: 13 }}><span className="spin">⟳</span> Loading…</div>
+          ) : (
+            <>
+              {branches.length > 0 && (
+                <div className="card" style={{ padding: 0 }}>
+                  {branches.slice().sort((a, b) => a.order - b.order).map((b, idx, arr) => {
+                    const isEditingBranch = editBranchId === b.id;
+                    const branchUserCount = users.filter(u => u.branchId === b.id).length;
+                    return (
+                      <div
+                        key={b.id}
+                        style={{
+                          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                          gap: 12, padding: '12px 16px',
+                          borderBottom: idx === arr.length - 1 ? 'none' : '1px solid var(--border)',
+                        }}
+                      >
+                        {isEditingBranch ? (
+                          <>
+                            <input
+                              className="form-input"
+                              style={{ flex: 1 }}
+                              value={editBranchName}
+                              onChange={e => setEditBranchName(e.target.value)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') handleRenameBranch();
+                                if (e.key === 'Escape') setEditBranchId(null);
+                              }}
+                              autoFocus
+                            />
+                            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                              <button className="btn btn-primary btn-sm" onClick={handleRenameBranch}>Save</button>
+                              <button className="btn btn-secondary btn-sm" onClick={() => setEditBranchId(null)}>Cancel</button>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>{b.name}</span>
+                              <span style={{ fontSize: 11, color: 'var(--text3)' }}>
+                                · {branchUserCount} user{branchUserCount !== 1 ? 's' : ''}
+                              </span>
+                              {b.active === false && <span className="badge badge-gray">Inactive</span>}
+                            </div>
+                            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                              <button className="btn btn-secondary btn-sm" onClick={() => startEditBranch(b)}>Rename</button>
+                              <button className="btn btn-secondary btn-sm" onClick={() => handleToggleBranchActive(b)}>
+                                {b.active === false ? 'Activate' : 'Deactivate'}
+                              </button>
+                              <button className="btn btn-danger btn-sm" onClick={() => handleDeleteBranch(b)}>Remove</button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {branches.length === 0 && (
+                <div className="empty-state">
+                  <div className="empty-state-text">No locations yet. Add one above.</div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        </div>
       </div>
 
       {/* Add user modal */}
@@ -552,6 +747,25 @@ export default function AdminPage({ appUser, courses }) {
                   <option value="manager">Manager</option>
                   <option value="admin">Admin</option>
                 </select>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Location</label>
+                {activeBranches.length === 0 ? (
+                  <div style={{ fontSize: 12, color: 'var(--text3)' }}>
+                    No locations available — add one in Manage Locations first
+                  </div>
+                ) : (
+                  <select
+                    className="form-select"
+                    value={addForm.branchId || ''}
+                    onChange={e => setAddForm(f => ({ ...f, branchId: e.target.value || null }))}
+                  >
+                    <option value="">Select a location…</option>
+                    {activeBranches.map(b => (
+                      <option key={b.id} value={b.id}>{b.name}</option>
+                    ))}
+                  </select>
+                )}
               </div>
               {addForm.role !== '' && (
                 <div className="form-group">
@@ -611,7 +825,39 @@ export default function AdminPage({ appUser, courses }) {
             </div>
             <div className="modal-footer">
               <button className="btn btn-secondary" onClick={() => setShowAdd(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={handleAdd}>Add User</button>
+              <button className="btn btn-primary" onClick={handleAdd} disabled={activeBranches.length === 0}>Add User</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add location modal */}
+      {showAddBranch && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setShowAddBranch(false)}>
+          <div className="modal">
+            <div className="modal-header">
+              <span className="modal-title">Add Location</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setShowAddBranch(false)}>✕</button>
+            </div>
+            <div className="modal-body">
+              <div className="form-group">
+                <label className="form-label">Location Name</label>
+                <input
+                  className="form-input"
+                  value={addBranchName}
+                  onChange={e => setAddBranchName(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') handleAddBranch();
+                    if (e.key === 'Escape') setShowAddBranch(false);
+                  }}
+                  autoFocus
+                  placeholder="e.g. Dubai Campus"
+                />
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" onClick={() => setShowAddBranch(false)}>Cancel</button>
+              <button className="btn btn-primary" onClick={handleAddBranch}>Add Location</button>
             </div>
           </div>
         </div>

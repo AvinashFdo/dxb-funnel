@@ -57,6 +57,20 @@ export const updateCourse = (id, updates) =>
 export const deleteCourse = (id) =>
   api.delete(`/courses/${encodeURIComponent(id)}`).then(r => r.data);
 
+// ── Branches ─────────────────────────────────────────────────────────────────
+
+export const getBranches = () =>
+  api.get('/branches').then(r => r.data);
+
+export const addBranch = (branch) =>
+  api.post('/branches', branch).then(r => r.data);
+
+export const updateBranch = (id, updates) =>
+  api.put(`/branches/${encodeURIComponent(id)}`, updates).then(r => r.data);
+
+export const deleteBranch = (id) =>
+  api.delete(`/branches/${encodeURIComponent(id)}`).then(r => r.data);
+
 // ── Targets ──────────────────────────────────────────────────────────────────
 
 export const getTargets = (year, month) =>

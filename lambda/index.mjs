@@ -15,6 +15,8 @@ const DATA_TABLE    = process.env.DATA_TABLE    || 'dxb-funnel';
 const STAGES_TABLE  = process.env.STAGES_TABLE  || 'funnel-stages';
 const COURSES_TABLE  = process.env.COURSES_TABLE  || 'funnel-courses';
 const TARGETS_TABLE  = process.env.TARGETS_TABLE  || 'funnel-targets';
+const BRANCHES_TABLE       = process.env.BRANCHES_TABLE       || 'funnel-branches-dev';
+const COURSE_BRANCHES_TABLE = process.env.COURSE_BRANCHES_TABLE || 'funnel-course-branches-dev';
 
 const MAIL_SENDER        = process.env.MAIL_SENDER;
 const AZURE_TENANT_ID    = process.env.AZURE_TENANT_ID;
@@ -103,10 +105,37 @@ export const handler = async (event) => {
       if (method === 'DELETE') return await deleteCourse(id);
     }
 
+    // ── Branches ─────────────────────────────────────────────────────────────
+    if (path === '/branches') {
+      if (method === 'GET')  return await getBranches();
+      if (method === 'POST') return await addBranch(JSON.parse(event.body || '{}'));
+    }
+
+    const branchMatch = path.match(/^\/branches\/(.+)$/);
+    if (branchMatch) {
+      const id = decodeURIComponent(branchMatch[1]);
+      if (method === 'PUT')    return await updateBranch(id, JSON.parse(event.body || '{}'));
+      if (method === 'DELETE') return await deleteBranch(id);
+    }
+
+    // ── Course-Branches ───────────────────────────────────────────────────────
+    if (path === '/course-branches') {
+      const { branchId, courseId } = event.queryStringParameters || {};
+      if (method === 'GET')  return await getCourseBranches({ branchId, courseId });
+      if (method === 'POST') return await addCourseBranch(JSON.parse(event.body || '{}'));
+    }
+
+    const courseBranchMatch = path.match(/^\/course-branches\/(.+)$/);
+    if (courseBranchMatch) {
+      const pk = decodeURIComponent(courseBranchMatch[1]);
+      if (method === 'PUT')    return await updateCourseBranch(pk, JSON.parse(event.body || '{}'));
+      if (method === 'DELETE') return await deleteCourseBranch(pk);
+    }
+
     // ── Targets ───────────────────────────────────────────────────────────────
     if (path === '/targets') {
-      const intake = event.queryStringParameters?.intake;
-      if (method === 'GET') return await getTargets(intake);
+      const { intake, branchId } = event.queryStringParameters || {};
+      if (method === 'GET') return await getTargets(intake, branchId);
     }
 
     const targetMatch = path.match(/^\/targets\/(.+)$/);
@@ -138,18 +167,18 @@ async function getUsers() {
 }
 
 async function addUser(body) {
-  const { name, email, role = 'user', pillars = [], courses = [], disabled = false } = body;
+  const { name, email, role = 'user', pillars = [], courses = [], disabled = false, branchId = null } = body;
   if (!email || !name) return err(400, 'name and email required');
   await ddb.send(new PutCommand({
     TableName: USERS_TABLE,
-    Item: { email: email.toLowerCase(), name, role, pillars, courses, disabled, createdAt: new Date().toISOString() },
+    Item: { email: email.toLowerCase(), name, role, pillars, courses, disabled, branchId, createdAt: new Date().toISOString() },
     ConditionExpression: 'attribute_not_exists(email)',
   }));
   return ok({ success: true });
 }
 
 async function updateUser(email, body) {
-  const updates = ['name', 'role', 'pillars', 'courses', 'disabled'].filter(k => k in body);
+  const updates = ['name', 'role', 'pillars', 'courses', 'disabled', 'branchId'].filter(k => k in body);
   const newEmail = body.email ? body.email.toLowerCase() : null;
   const emailChanging = newEmail && newEmail !== email.toLowerCase();
   if (updates.length === 0 && !emailChanging) return err(400, 'Nothing to update');
@@ -360,9 +389,90 @@ async function deleteCourse(id) {
   return ok({ success: true });
 }
 
+// ── Branches handlers ─────────────────────────────────────────────────────────
+
+async function getBranches() {
+  const res   = await ddb.send(new ScanCommand({ TableName: BRANCHES_TABLE }));
+  const items = res.Items || [];
+  items.sort((a, b) => a.order - b.order);
+  return ok(items);
+}
+
+async function addBranch(body) {
+  const { name, order = 0 } = body;
+  if (!name) return err(400, 'name required');
+  await ddb.send(new PutCommand({
+    TableName: BRANCHES_TABLE,
+    Item: { id: crypto.randomUUID(), name, order, active: true, createdAt: new Date().toISOString() },
+  }));
+  return ok({ success: true });
+}
+
+async function getBranch(id) {
+  const res = await ddb.send(new GetCommand({ TableName: BRANCHES_TABLE, Key: { id } }));
+  return res.Item || {};
+}
+
+async function updateBranch(id, body) {
+  const existing = await getBranch(id);
+  const allowed  = ['name', 'order', 'active'];
+  const updates  = Object.fromEntries(allowed.filter(k => k in body).map(k => [k, body[k]]));
+  await ddb.send(new PutCommand({ TableName: BRANCHES_TABLE, Item: { ...existing, ...updates } }));
+  return ok({ success: true });
+}
+
+async function deleteBranch(id) {
+  await ddb.send(new DeleteCommand({ TableName: BRANCHES_TABLE, Key: { id } }));
+  return ok({ success: true });
+}
+
+// ── Course-Branches handlers ──────────────────────────────────────────────────
+
+async function getCourseBranches({ branchId, courseId } = {}) {
+  const res   = await ddb.send(new ScanCommand({ TableName: COURSE_BRANCHES_TABLE }));
+  let items   = res.Items || [];
+  if (branchId)  items = items.filter(i => i.branchId === branchId);
+  if (courseId)  items = items.filter(i => i.courseId === courseId);
+  return ok(items);
+}
+
+async function addCourseBranch(body) {
+  const { courseId, branchId } = body;
+  if (!courseId || !branchId) return err(400, 'courseId and branchId required');
+  const pk = `${courseId}#${branchId}`;
+  const existing = await ddb.send(new GetCommand({ TableName: COURSE_BRANCHES_TABLE, Key: { pk } }));
+  if (existing.Item) {
+    // Idempotent: re-activate if it already exists
+    await ddb.send(new PutCommand({
+      TableName: COURSE_BRANCHES_TABLE,
+      Item: { ...existing.Item, active: true },
+    }));
+  } else {
+    await ddb.send(new PutCommand({
+      TableName: COURSE_BRANCHES_TABLE,
+      Item: { pk, courseId, branchId, active: true, createdAt: new Date().toISOString() },
+    }));
+  }
+  return ok({ success: true });
+}
+
+async function updateCourseBranch(pk, body) {
+  const res = await ddb.send(new GetCommand({ TableName: COURSE_BRANCHES_TABLE, Key: { pk } }));
+  const existing = res.Item || {};
+  const allowed  = ['active'];
+  const updates  = Object.fromEntries(allowed.filter(k => k in body).map(k => [k, body[k]]));
+  await ddb.send(new PutCommand({ TableName: COURSE_BRANCHES_TABLE, Item: { ...existing, ...updates } }));
+  return ok({ success: true });
+}
+
+async function deleteCourseBranch(pk) {
+  await ddb.send(new DeleteCommand({ TableName: COURSE_BRANCHES_TABLE, Key: { pk } }));
+  return ok({ success: true });
+}
+
 // ── Targets handlers ──────────────────────────────────────────────────────────
 
-async function getTargets(intake) {
+async function getTargets(intake, branchId) {
   if (!intake) return err(400, 'intake query parameter required');
   const res = await ddb.send(new ScanCommand({
     TableName: TARGETS_TABLE,
@@ -370,16 +480,27 @@ async function getTargets(intake) {
     ExpressionAttributeNames:  { '#intake': 'intake' },
     ExpressionAttributeValues: { ':intake': intake },
   }));
-  return ok(res.Items || []);
+  let items = (res.Items || []).map(item => {
+    const parts         = item.pk.split('#');
+    const parsedBranchId = parts.length === 3 ? parts[1] : null;
+    return { ...item, branchId: parsedBranchId };
+  });
+  if (branchId) items = items.filter(i => i.branchId === branchId);
+  return ok(items);
 }
 
 async function setTarget(pk, body) {
+  const parts    = pk.split('#');
+  const courseId = parts[0];
+  const branchId = parts.length === 3 ? parts[1] : null;
+  const intake   = parts[parts.length - 1];
   await ddb.send(new PutCommand({
     TableName: TARGETS_TABLE,
     Item: {
       pk,
-      courseId:  pk.split('#')[0],
-      intake:    pk.split('#').slice(1).join('#'),
+      courseId,
+      branchId,
+      intake,
       target:    body.target || 0,
       updatedAt: new Date().toISOString(),
     },

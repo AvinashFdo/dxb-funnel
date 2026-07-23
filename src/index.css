@@ -352,6 +352,14 @@ html, body, #root {
 
 @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
 
+.two-col-70-30 {
+  display: grid;
+  grid-template-columns: 7fr 3fr;
+  gap: 16px;
+}
+
+@media (max-width: 900px) { .two-col-70-30 { grid-template-columns: 1fr; } }
+
 /* ── Summary table ── */
 .summary-table {
   width: 100%;
