@@ -63,7 +63,7 @@ export default function TopBar({ currentPage, onNavigate, appUser }) {
 
       {/* RIGHT */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        {appUser?.role === 'admin' && (
+        {(appUser?.role === 'admin' || appUser?.role === 'manager') && (
           <button
             onClick={() => onNavigate('admin')}
             title="User Management"

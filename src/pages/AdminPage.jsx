@@ -1,6 +1,6 @@
 ﻿import { useState, useEffect } from 'react';
 import { PILLAR_LIST, PILLAR_COLORS } from '../constants';
-import { getUsers, addUser, updateUser, deleteUser, getSetting, putSetting, getBranches, addBranch, updateBranch, deleteBranch } from '../api';
+import { getUsers, addUser, updateUser, deleteUser, getSetting, putSetting, getBranches, addBranch, updateBranch, deleteBranch, getCourseBranches, setCourseBranch } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
 const AVATAR_PALETTE = ['#0C4A6E', '#2E6FA3', '#C2622D', '#3A7D5B', '#7C3AED', '#BE185D'];
@@ -39,6 +39,10 @@ export default function AdminPage({ appUser, courses }) {
   const [addBranchName, setAddBranchName]   = useState('');
   const [editBranchId, setEditBranchId]     = useState(null);
   const [editBranchName, setEditBranchName] = useState('');
+  const [availabilityBranchId, setAvailabilityBranchId] = useState(null);
+  const [courseBranches, setCourseBranches] = useState([]);
+  const [courseBranchesLoading, setCourseBranchesLoading] = useState(false);
+  const [savingCourseIds, setSavingCourseIds] = useState(new Set());
 
   const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
     acc[pillar] = (courses || [])
@@ -50,6 +54,8 @@ export default function AdminPage({ appUser, courses }) {
   const activeBranches = (branches || [])
     .filter(b => b.active !== false)
     .sort((a, b) => a.order - b.order);
+
+  const selectedBranchId = availabilityBranchId || activeBranches[0]?.id || null;
 
   const flash = (type, text) => {
     setMsg({ type, text });
@@ -98,6 +104,15 @@ export default function AdminPage({ appUser, courses }) {
   useEffect(() => {
     loadBranches();
   }, []);
+
+  useEffect(() => {
+    if (!selectedBranchId) { setCourseBranches([]); return; }
+    setCourseBranchesLoading(true);
+    getCourseBranches({ branchId: selectedBranchId })
+      .then(setCourseBranches)
+      .catch(() => flash('error', 'Failed to load program availability'))
+      .finally(() => setCourseBranchesLoading(false));
+  }, [selectedBranchId]);
 
   const handleRemindersToggle = async (enabled) => {
     setRemindersEnabled(enabled);
@@ -230,6 +245,38 @@ export default function AdminPage({ appUser, courses }) {
       flash('success', 'Location removed');
       loadBranches();
     } catch { flash('error', 'Failed to remove location'); }
+  };
+
+  // ── Toggle course availability at a location ────────────────────────────────
+  const handleToggleCourseBranch = async (courseId, nextActive) => {
+    setSavingCourseIds(prev => new Set(prev).add(courseId));
+    setCourseBranches(prev => {
+      const idx = prev.findIndex(cb => cb.courseId === courseId);
+      if (idx === -1) return [...prev, { pk: `${courseId}#${selectedBranchId}`, courseId, branchId: selectedBranchId, active: nextActive }];
+      const copy = [...prev];
+      copy[idx] = { ...copy[idx], active: nextActive };
+      return copy;
+    });
+    try {
+      await setCourseBranch({ courseId, branchId: selectedBranchId, active: nextActive });
+    } catch {
+      setCourseBranches(prev => {
+        const idx = prev.findIndex(cb => cb.courseId === courseId);
+        if (idx === -1) return prev;
+        const copy = [...prev];
+        copy[idx] = { ...copy[idx], active: !nextActive };
+        return copy;
+      });
+      flash('error', 'Failed to update program availability');
+    } finally {
+      setSavingCourseIds(prev => { const copy = new Set(prev); copy.delete(courseId); return copy; });
+    }
+  };
+
+  // ── Toggle all courses in a pillar's availability at a location ─────────────
+  const handleToggleAllCourseBranchesInPillar = (pillar, nextActive) => {
+    const pillarCourses = coursesByPillar[pillar] || [];
+    pillarCourses.forEach(course => handleToggleCourseBranch(course.id, nextActive));
   };
 
   if (loading) {
@@ -701,6 +748,92 @@ export default function AdminPage({ appUser, courses }) {
           )}
         </div>
         </div>
+
+        {(appUser?.role === 'admin' || appUser?.role === 'manager') && (
+          <div className="card" style={{ marginTop: 20, padding: '16px 20px' }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)', marginBottom: 2 }}>
+              Course Availability
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text2)', marginBottom: 12 }}>
+              Choose which programs are offered at each location
+            </div>
+
+            {activeBranches.length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text3)' }}>
+                Add a location first in Manage Locations above
+              </div>
+            ) : (
+              <>
+                <div className="form-group" style={{ maxWidth: 280, marginBottom: 0 }}>
+                  <label className="form-label">Location</label>
+                  <select
+                    className="form-select"
+                    value={selectedBranchId || ''}
+                    onChange={e => setAvailabilityBranchId(e.target.value)}
+                  >
+                    {activeBranches.map(b => (
+                      <option key={b.id} value={b.id}>{b.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {courseBranchesLoading ? (
+                  <div style={{ color: 'var(--text3)', fontSize: 13, marginTop: 12 }}>
+                    <span className="spin">⟳</span> Loading…
+                  </div>
+                ) : (
+                  <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 12, marginTop: 12 }}>
+                    {PILLAR_LIST.map(pillar => {
+                      const pillarCourses = coursesByPillar[pillar] || [];
+                      if (pillarCourses.length === 0) return null;
+                      const allAvailable = pillarCourses.length > 0 &&
+                        pillarCourses.every(c => courseBranches.find(cb => cb.courseId === c.id)?.active === true);
+                      return (
+                        <div key={pillar} style={{
+                          border: '1px solid var(--border)',
+                          borderRadius: 8,
+                          padding: '10px 12px',
+                          background: 'var(--surface2)',
+                        }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', flex: 1 }}>
+                              <input
+                                type="checkbox"
+                                checked={allAvailable}
+                                onChange={e => handleToggleAllCourseBranchesInPillar(pillar, e.target.checked)}
+                              />
+                              <span style={{ fontSize: 11, fontWeight: 700, color: PILLAR_COLORS[pillar], textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                                {pillar}
+                              </span>
+                            </label>
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px' }}>
+                            {pillarCourses.map(course => {
+                              const isAvailable = courseBranches.find(cb => cb.courseId === course.id)?.active === true;
+                              const isSaving = savingCourseIds.has(course.id);
+                              return (
+                                <label key={course.id} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, color: 'var(--text2)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={isAvailable}
+                                    disabled={isSaving}
+                                    onChange={e => handleToggleCourseBranch(course.id, e.target.checked)}
+                                  />
+                                  {course.name}
+                                  {isSaving && <span style={{ fontSize: 10, color: 'var(--text3)' }}>(saving…)</span>}
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Add user modal */}

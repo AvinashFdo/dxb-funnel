@@ -71,6 +71,17 @@ export const updateBranch = (id, updates) =>
 export const deleteBranch = (id) =>
   api.delete(`/branches/${encodeURIComponent(id)}`).then(r => r.data);
 
+// ── Course-Branches ──────────────────────────────────────────────────────────
+
+export const getCourseBranches = ({ branchId } = {}) =>
+  api.get(`/course-branches${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`).then(r => r.data);
+
+// active: true → idempotent create/reactivate (POST); active: false → deactivate existing row (PUT)
+export const setCourseBranch = ({ courseId, branchId, active }) =>
+  active
+    ? api.post('/course-branches', { courseId, branchId }).then(r => r.data)
+    : api.put(`/course-branches/${encodeURIComponent(`${courseId}#${branchId}`)}`, { active: false }).then(r => r.data);
+
 // ── Targets ──────────────────────────────────────────────────────────────────
 
 export const getTargets = (year, month) =>
