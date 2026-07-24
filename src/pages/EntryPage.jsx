@@ -11,7 +11,8 @@ function calcForecast(courseData) {
   const appReceived = courseData?.['Application Received'] || 0;
   const appSent     = courseData?.['Application Sent'] || 0;
   const hotProspect = courseData?.['Hot Prospect'] || 0;
-  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect));
+  const approved    = courseData?.['Approved'] || 0;
+  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect) + (0.98 * approved));
 }
 
 function calcVariance(courseData) {
@@ -23,9 +24,10 @@ function calcVariance(courseData) {
   const hotProspect = courseData?.['Hot Prospect'] || 0;
   const appSent     = courseData?.['Application Sent'] || 0;
   const appReceived = courseData?.['Application Received'] || 0;
+  const approved    = courseData?.['Approved'] || 0;
   const enrolled    = courseData?.['Enrolled'] || 0;
   const removed     = courseData?.['Removed'] || 0;
-  const sumStages   = leadC + leadCo + prospect + hotProspect + appSent + appReceived + enrolled + removed;
+  const sumStages   = leadC + leadCo + prospect + hotProspect + appSent + appReceived + approved + enrolled + removed;
   return inquiry - sumStages;
 }
 
@@ -801,7 +803,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                             return a + (d['Lead (Contacted)'] || 0) + (d['Lead Connected'] || 0) +
                               (d['Prospect'] || 0) + (d['Hot Prospect'] || 0) +
                               (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
-                              (d['Enrolled'] || 0) + (d['Removed'] || 0);
+                              (d['Approved'] || 0) + (d['Enrolled'] || 0) + (d['Removed'] || 0);
                           }, 0);
                           return totalInquiry - totalStages;
                         })();
@@ -853,7 +855,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                         return a + (d['Lead (Contacted)'] || 0) + (d['Lead Connected'] || 0) +
                           (d['Prospect'] || 0) + (d['Hot Prospect'] || 0) +
                           (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
-                          (d['Enrolled'] || 0) + (d['Removed'] || 0);
+                          (d['Approved'] || 0) + (d['Enrolled'] || 0) + (d['Removed'] || 0);
                       }, 0);
                       return totalInquiry - totalStages;
                     })();

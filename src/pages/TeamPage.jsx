@@ -58,7 +58,8 @@ function calcForecast(courseData) {
   const appReceived = courseData?.['Application Received'] || 0;
   const appSent     = courseData?.['Application Sent'] || 0;
   const hotProspect = courseData?.['Hot Prospect'] || 0;
-  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect));
+  const approved    = courseData?.['Approved'] || 0;
+  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect) + (0.98 * approved));
 }
 
 function emptyAgg() {
@@ -567,7 +568,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                         (d['Lead (Contacted)'] || 0) + (d['Lead Connected'] || 0) +
                         (d['Prospect'] || 0) + (d['Hot Prospect'] || 0) +
                         (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
-                        (d['Enrolled'] || 0) + (d['Removed'] || 0);
+                        (d['Approved'] || 0) + (d['Enrolled'] || 0) + (d['Removed'] || 0);
                     }, 0);
                     return inq - sumStages;
                   })();
@@ -741,6 +742,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                             (d['Hot Prospect'] || 0) +
                             (d['Application Sent'] || 0) +
                             (d['Application Received'] || 0) +
+                            (d['Approved'] || 0) +
                             (d['Enrolled'] || 0) +
                             (d['Removed'] || 0)
                           );

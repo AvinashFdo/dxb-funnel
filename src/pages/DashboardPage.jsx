@@ -37,7 +37,8 @@ function calcForecast(courseData) {
   const appReceived = courseData?.['Application Received'] || 0;
   const appSent     = courseData?.['Application Sent'] || 0;
   const hotProspect = courseData?.['Hot Prospect'] || 0;
-  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect));
+  const approved    = courseData?.['Approved'] || 0;
+  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect) + (0.98 * approved));
 }
 
 function achColor(pct) {
@@ -114,7 +115,7 @@ function FunnelChart({ data, stages, accessibleCourses, totalTarget, isMobile })
       return a + (d['Lead (Contacted)'] || 0) + (d['Lead Connected'] || 0) +
         (d['Prospect'] || 0) + (d['Hot Prospect'] || 0) +
         (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
-        (d['Enrolled'] || 0) + (d['Removed'] || 0);
+        (d['Approved'] || 0) + (d['Enrolled'] || 0) + (d['Removed'] || 0);
     }, 0);
     return inquiryTotal - sumStages;
   })();
@@ -598,7 +599,7 @@ function CourseSummary({ data, accessibleCourses, targets }) {
     const sumStages = (cd['Lead (Contacted)'] || 0) + (cd['Lead Connected'] || 0) +
       (cd['Prospect'] || 0) + (cd['Hot Prospect'] || 0) +
       (cd['Application Sent'] || 0) + (cd['Application Received'] || 0) +
-      (cd['Enrolled'] || 0) + (cd['Removed'] || 0);
+      (cd['Approved'] || 0) + (cd['Enrolled'] || 0) + (cd['Removed'] || 0);
     const variance  = inquiry === 0 ? null : inquiry - sumStages;
     return { c, inquiry, leads, prospects, apps, forecast, enrolled, target, ach, sumStages, variance };
   });
