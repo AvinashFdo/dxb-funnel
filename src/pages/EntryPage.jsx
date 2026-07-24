@@ -210,20 +210,32 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     setStageModal(null);
   };
 
+  // With a specific location selected, a target is read/written scoped to that location
+  // (courseId#branchId#intake). With "All Locations", Target is a read-only sum across
+  // every location-tagged row for that course — legacy rows with no branchId are excluded
+  // from that sum (see task discussion — flagged in summary, not yet a final decision).
   const getCourseTarget = (courseId) => {
-    if (localTargets[courseId] !== undefined) return localTargets[courseId];
-    const t = (targets || []).find(t => t.courseId === courseId);
+    if (!teamSelectedLocation) {
+      return (targets || [])
+        .filter(t => t.courseId === courseId && t.branchId != null)
+        .reduce((sum, t) => sum + (t.target || 0), 0);
+    }
+    const key = `${courseId}#${teamSelectedLocation}`;
+    if (localTargets[key] !== undefined) return localTargets[key];
+    const t = (targets || []).find(t => t.courseId === courseId && t.branchId === teamSelectedLocation);
     return t?.target ?? 0;
   };
 
   const handleTargetChange = (courseId, value) => {
+    if (!teamSelectedLocation) return;
     const n = Math.max(0, value);
-    setLocalTargets(prev => ({ ...prev, [courseId]: n }));
+    const key = `${courseId}#${teamSelectedLocation}`;
+    setLocalTargets(prev => ({ ...prev, [key]: n }));
     setSave('saving');
     if (targetSaveTimer.current) clearTimeout(targetSaveTimer.current);
     targetSaveTimer.current = setTimeout(async () => {
       try {
-        await setTarget(courseId, year, month, n);
+        await setTarget(courseId, year, month, n, teamSelectedLocation);
         refreshTargets();
         setSave('saved');
         setTimeout(() => setSave('idle'), 2000);
@@ -269,13 +281,10 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
       const rows = [];
       PILLAR_LIST.forEach(pillar => {
         (coursesByPillar[pillar] || []).forEach(c => {
-          const target = localTargets[c.id] !== undefined
-            ? localTargets[c.id]
-            : ((targets || []).find(t => t.courseId === c.id)?.target ?? 0);
           rows.push([
             pillar, c.name,
             ...visibleStages.map(s => data[c.name]?.[s.name] || 0),
-            target,
+            getCourseTarget(c.id),
           ]);
         });
       });
@@ -288,7 +297,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     };
     window.addEventListener('dxb-export-entry', handler);
     return () => window.removeEventListener('dxb-export-entry', handler);
-  }, [data, visibleStages, coursesByPillar, localTargets, targets, appUser, year, month]);
+  }, [data, visibleStages, coursesByPillar, localTargets, targets, appUser, year, month, teamSelectedLocation]);
 
   if (loading) {
     return (
@@ -625,9 +634,10 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                         }
 
                         if (stage.name === 'Target') {
+                          const targetEditable = editMode && appUser?.role === 'admin' && !!teamSelectedLocation;
                           return (
                             <td key={stage.name}>
-                              {editMode && appUser?.role === 'admin' ? (
+                              {targetEditable ? (
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                   <button
                                     onClick={() => handleTargetChange(course.id, getCourseTarget(course.id) - 1)}
@@ -652,8 +662,15 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                   >+</button>
                                 </div>
                               ) : (
-                                <div style={{ textAlign: 'center', fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 13, color: '#166534' }}>
-                                  {getCourseTarget(course.id) || '-'}
+                                <div style={{ textAlign: 'center' }}>
+                                  <div style={{ fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 13, color: '#166534' }}>
+                                    {getCourseTarget(course.id) || '-'}
+                                  </div>
+                                  {editMode && appUser?.role === 'admin' && !teamSelectedLocation && (
+                                    <div style={{ fontSize: 9, color: 'var(--text3)', marginTop: 2 }}>
+                                      Select a location to edit
+                                    </div>
+                                  )}
                                 </div>
                               )}
                             </td>

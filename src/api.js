@@ -87,8 +87,9 @@ export const setCourseBranch = ({ courseId, branchId, active }) =>
 export const getTargets = (year, month) =>
   api.get(`/targets?intake=${year}-${month}`).then(r => r.data);
 
-export const setTarget = (courseId, year, month, target) =>
-  api.put(`/targets/${encodeURIComponent(`${courseId}#${year}-${month}`)}`, { target }).then(r => r.data);
+// branchId omitted → legacy 2-segment pk (courseId#year-month); provided → 3-segment (courseId#branchId#year-month)
+export const setTarget = (courseId, year, month, target, branchId = null) =>
+  api.put(`/targets/${encodeURIComponent(branchId ? `${courseId}#${branchId}#${year}-${month}` : `${courseId}#${year}-${month}`)}`, { target }).then(r => r.data);
 
 // ── Settings ─────────────────────────────────────────────────────────────────
 
