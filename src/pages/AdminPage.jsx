@@ -590,8 +590,9 @@ export default function AdminPage({ appUser, courses }) {
                                     editAvailableCourseIds.has(c.id) || (editForm.courses || []).includes(c.id)
                                   );
                                   if (pillarCourses.length === 0) return null;
-                                  const allSelected = availablePillarCourses.length > 0 &&
-                                    availablePillarCourses.every(c => editForm.courses?.includes(c.id));
+                                  const allSelected = pillarCourses.length > 0 &&
+                                    pillarCourses.every(c => editForm.courses?.includes(c.id));
+                                  const someSelected = pillarCourses.some(c => editForm.courses?.includes(c.id));
                                   return (
                                     <div key={pillar} style={{
                                       border: '1px solid var(--border)',
@@ -604,11 +605,12 @@ export default function AdminPage({ appUser, courses }) {
                                           <input
                                             type="checkbox"
                                             checked={allSelected}
+                                            ref={el => { if (el) el.indeterminate = someSelected && !allSelected; }}
                                             onChange={e => setEditForm(f => ({
                                               ...f,
                                               courses: e.target.checked
                                                 ? [...new Set([...(f.courses || []), ...availablePillarCourses.map(c => c.id)])]
-                                                : (f.courses || []).filter(id => !availablePillarCourses.some(c => c.id === id)),
+                                                : (f.courses || []).filter(id => !pillarCourses.some(c => c.id === id)),
                                             }))}
                                           />
                                           <span style={{ fontSize: 11, fontWeight: 700, color: PILLAR_COLORS[pillar], textTransform: 'uppercase', letterSpacing: '0.5px' }}>
@@ -993,8 +995,9 @@ export default function AdminPage({ appUser, courses }) {
                             addAvailableCourseIds.has(c.id) || (addForm.courses || []).includes(c.id)
                           );
                           if (pillarCourses.length === 0) return null;
-                          const allSelected = availablePillarCourses.length > 0 &&
-                            availablePillarCourses.every(c => addForm.courses?.includes(c.id));
+                          const allSelected = pillarCourses.length > 0 &&
+                            pillarCourses.every(c => addForm.courses?.includes(c.id));
+                          const someSelected = pillarCourses.some(c => addForm.courses?.includes(c.id));
                           return (
                             <div key={pillar} style={{
                               border: '1px solid var(--border)',
@@ -1007,11 +1010,12 @@ export default function AdminPage({ appUser, courses }) {
                                   <input
                                     type="checkbox"
                                     checked={allSelected}
+                                    ref={el => { if (el) el.indeterminate = someSelected && !allSelected; }}
                                     onChange={e => setAddForm(f => ({
                                       ...f,
                                       courses: e.target.checked
                                         ? [...new Set([...(f.courses || []), ...availablePillarCourses.map(c => c.id)])]
-                                        : (f.courses || []).filter(id => !availablePillarCourses.some(c => c.id === id)),
+                                        : (f.courses || []).filter(id => !pillarCourses.some(c => c.id === id)),
                                     }))}
                                   />
                                   <span style={{ fontSize: 11, fontWeight: 700, color: PILLAR_COLORS[pillar], textTransform: 'uppercase', letterSpacing: '0.5px' }}>

@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from 'react';
+﻿import { useState, useEffect, useRef } from 'react';
 import { PILLARS, PILLAR_LIST, PILLAR_COLORS, getStageColor, stageColorByName } from '../constants';
 import { getTeamData, getUsers, getCourseBranches } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -105,6 +105,8 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
   const [users, setUsers]             = useState([]);
   const [programExpanded, setProgramExpanded] = useState(false);
   const [locationCourseIds, setLocationCourseIds] = useState(null);
+  const teamDataRequestId = useRef(0);
+  const locationRequestId = useRef(0);
 
   useEffect(() => {
     getUsers()
@@ -113,21 +115,27 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
   }, []);
 
   useEffect(() => {
+    const requestId = ++teamDataRequestId.current;
     getTeamData(year, month)
-      .then(res => setTeamEntries(res || {}))
-      .catch(() => setTeamEntries({}))
-      .finally(() => setLoading(false));
+      .then(res => {
+        if (requestId !== teamDataRequestId.current) return; // superseded by a newer fetch
+        setTeamEntries(res || {});
+      })
+      .catch(() => { if (requestId === teamDataRequestId.current) setTeamEntries({}); })
+      .finally(() => { if (requestId === teamDataRequestId.current) setLoading(false); });
   }, [year, month]);
 
   // Row structure (which courses appear at all) for a selected location comes entirely
   // from funnel-course-branches — never from whether any entry data exists.
   useEffect(() => {
+    const requestId = ++locationRequestId.current;
     if (!teamSelectedLocation) { setLocationCourseIds(null); return; }
     getCourseBranches({ branchId: teamSelectedLocation })
       .then(res => {
+        if (requestId !== locationRequestId.current) return; // superseded by a newer fetch
         setLocationCourseIds(new Set((res || []).filter(cb => cb.active === true).map(cb => cb.courseId)));
       })
-      .catch(() => setLocationCourseIds(new Set()));
+      .catch(() => { if (requestId === locationRequestId.current) setLocationCourseIds(new Set()); });
   }, [teamSelectedLocation]);
 
   const activeBranches = (branches || [])
@@ -155,7 +163,14 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
       if (userRecord) {
         const userCourseIds = userRecord.courses || [];
         if (userCourseIds.length > 0) {
-          list = list.filter(c => userCourseIds.includes(c.id));
+          const memberPayload = teamEntries[teamSelectedEmail]?.payload || {};
+          // Keep a course if it's part of the member's current assignment OR they have
+          // real entered data for it (e.g. they were reassigned after entering data) —
+          // current assignment alone must never hide genuine historical entries.
+          list = list.filter(c =>
+            userCourseIds.includes(c.id) ||
+            Object.values(memberPayload[c.name] || {}).some(v => v > 0)
+          );
         }
       }
     }
@@ -390,8 +405,12 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                     list = (courses || []).filter(c => c.active !== false);
                   } else {
                     const userCourseIds = userRecord.courses || [];
+                    const memberPayload = teamEntries[teamSelectedEmail]?.payload || {};
                     list = (courses || []).filter(c =>
-                      c.active !== false && userCourseIds.includes(c.id)
+                      c.active !== false && (
+                        userCourseIds.includes(c.id) ||
+                        Object.values(memberPayload[c.name] || {}).some(v => v > 0)
+                      )
                     );
                   }
                 }
@@ -492,7 +511,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 16, alignItems: 'start' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '40fr 60fr', gap: 16, alignItems: 'start' }}>
           {/* Left column */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {/* Funnel */}
@@ -695,11 +714,11 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
           </div>
 
           {/* Right column */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
             {/* Member table */}
             <div className="card">
               <div className="card-header"><span className="card-title">{summaryTitle}</span></div>
-              <div className="card-body" style={{ padding: '12px 0 0', overflowX: 'auto' }}>
+              <div className="card-body" style={{ padding: '12px 0 14px', overflowX: 'auto' }}>
                 {teamSelectedEmail ? (() => {
                   // Course breakdown for selected member
                   const memberEntry = teamEntries[teamSelectedEmail];
@@ -714,7 +733,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                       No entries for this member yet
                     </div>
                   ) : (
-                    <table className="summary-table">
+                    <table className="summary-table summary-table-scroll">
                       <thead>
                         <tr>
                           <th style={{ textAlign: 'left', paddingLeft: 16 }}>Program</th>
@@ -793,7 +812,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                           No entries for this program yet
                         </div>
                       ) : (
-                        <table className="summary-table">
+                        <table className="summary-table summary-table-scroll">
                           <thead>
                             <tr>
                               <th style={{ textAlign: 'left', paddingLeft: 16 }}>Member</th>
@@ -839,7 +858,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                   );
                 })() : (
                   // Default: all members
-                  <table className="summary-table">
+                  <table className="summary-table summary-table-scroll">
                     <thead>
                       <tr>
                         <th style={{ textAlign: 'left', paddingLeft: 16 }}>Name</th>

@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from 'react';
+﻿import { useState, useEffect, useRef } from 'react';
 import { PILLARS, PILLAR_LIST, PILLAR_COLORS, getStageColor, stageColorByName } from '../constants';
 import { getData } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -386,13 +386,18 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
   const isMobile = useIsMobile();
   const [data, setData]       = useState(emptyData());
   const [loading, setLoading] = useState(true);
+  const dataRequestId = useRef(0);
 
   useEffect(() => {
     if (!appUser?.email) return;
+    const requestId = ++dataRequestId.current;
     getData(appUser.email, year, month)
-      .then(res => setData(res?.payload || emptyData()))
-      .catch(() => setData(emptyData()))
-      .finally(() => setLoading(false));
+      .then(res => {
+        if (requestId !== dataRequestId.current) return; // superseded by a newer fetch
+        setData(res?.payload || emptyData());
+      })
+      .catch(() => { if (requestId === dataRequestId.current) setData(emptyData()); })
+      .finally(() => { if (requestId === dataRequestId.current) setLoading(false); });
   }, [appUser?.email, year, month]);
 
   const userCourseIds = appUser?.role === 'admin'

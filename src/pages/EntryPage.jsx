@@ -66,6 +66,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [localTargets, setLocalTargets]             = useState({});
   const [teamUsers, setTeamUsers]                   = useState([]);
   const [locationCourseIds, setLocationCourseIds]   = useState(null);
+  const dataRequestId = useRef(0);
 
   const isAdminOrManager = appUser?.role === 'admin' || appUser?.role === 'manager';
 
@@ -125,9 +126,11 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   useEffect(() => {
     if (!appUser?.email) return;
     setLoading(true);
+    const requestId = ++dataRequestId.current;
     if (isAdminOrManager) {
       getTeamData(year, month)
         .then(res => {
+          if (requestId !== dataRequestId.current) return; // superseded by a newer fetch
           const agg = {};
           Object.entries(res || {}).forEach(([email, entry]) => {
             if (teamSelectedLocation) {
@@ -144,15 +147,16 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
           });
           setData(agg);
         })
-        .catch(() => setData({}))
-        .finally(() => setLoading(false));
+        .catch(() => { if (requestId === dataRequestId.current) setData({}); })
+        .finally(() => { if (requestId === dataRequestId.current) setLoading(false); });
     } else {
       getData(appUser.email, year, month)
         .then(res => {
+          if (requestId !== dataRequestId.current) return; // superseded by a newer fetch
           setData(res?.payload || {});
         })
-        .catch(() => setData({}))
-        .finally(() => setLoading(false));
+        .catch(() => { if (requestId === dataRequestId.current) setData({}); })
+        .finally(() => { if (requestId === dataRequestId.current) setLoading(false); });
     }
   }, [appUser?.email, isAdminOrManager, year, month, teamSelectedLocation, teamUsers]);
 

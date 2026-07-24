@@ -17,6 +17,7 @@ const COURSES_TABLE  = process.env.COURSES_TABLE  || 'funnel-courses';
 const TARGETS_TABLE  = process.env.TARGETS_TABLE  || 'funnel-targets';
 const BRANCHES_TABLE       = process.env.BRANCHES_TABLE       || 'funnel-branches-dev';
 const COURSE_BRANCHES_TABLE = process.env.COURSE_BRANCHES_TABLE || 'funnel-course-branches-dev';
+const SNAPSHOTS_TABLE = process.env.SNAPSHOTS_TABLE || 'funnel-snapshots-dev';
 
 const MAIL_SENDER        = process.env.MAIL_SENDER;
 const AZURE_TENANT_ID    = process.env.AZURE_TENANT_ID;
@@ -46,6 +47,15 @@ export const handler = async (event) => {
       console.error('sendReminders failed:', e);
     }
     return { success: true };
+  }
+
+  if (event.task === 'captureSnapshots') {
+    try {
+      return await captureSnapshots();
+    } catch (e) {
+      console.error('captureSnapshots failed:', e);
+      return { success: false, error: e.message };
+    }
   }
 
   // CORS preflight
@@ -142,6 +152,12 @@ export const handler = async (event) => {
     if (targetMatch) {
       const pk = decodeURIComponent(targetMatch[1]);
       if (method === 'PUT') return await setTarget(pk, JSON.parse(event.body || '{}'));
+    }
+
+    // ── Snapshots ─────────────────────────────────────────────────────────────
+    if (path === '/snapshots') {
+      const { email, startDate, endDate } = event.queryStringParameters || {};
+      if (method === 'GET') return await getSnapshots(email, startDate, endDate);
     }
 
     // ── Settings ──────────────────────────────────────────────────────────────
@@ -537,6 +553,24 @@ async function putSettingHandler(key, body) {
   return ok({ success: true });
 }
 
+// ── Snapshots handlers ────────────────────────────────────────────────────────
+// Key format: "{email}#{date}"  e.g. "john@org.com#2026-07-24"
+
+async function getSnapshots(email, startDate, endDate) {
+  if (!email) return err(400, 'email query parameter required');
+  const res = await ddb.send(new ScanCommand({
+    TableName: SNAPSHOTS_TABLE,
+    FilterExpression: '#email = :email',
+    ExpressionAttributeNames:  { '#email': 'email' },
+    ExpressionAttributeValues: { ':email': email },
+  }));
+  let items = res.Items || [];
+  if (startDate) items = items.filter(i => i.date >= startDate);
+  if (endDate)   items = items.filter(i => i.date <= endDate);
+  items.sort((a, b) => a.date.localeCompare(b.date));
+  return ok(items);
+}
+
 // ── Reminder emails ───────────────────────────────────────────────────────────
 
 async function getGraphToken() {
@@ -667,4 +701,50 @@ async function sendReminders() {
     console.error('sendReminders error:', e);
     return err(500, e.message);
   }
+}
+
+// ── Snapshot capture ──────────────────────────────────────────────────────────
+
+async function captureSnapshots() {
+  const intakeSetting = await getSetting('current-intake');
+  if (!intakeSetting?.value?.month || !intakeSetting?.value?.year) {
+    console.log('No current-intake setting found - skipping snapshot capture');
+    return { success: true, skipped: true };
+  }
+  const intakeMonth = intakeSetting.value.month;
+  const year = intakeSetting.value.year;
+  const intake = `${year}-${intakeMonth}`;
+  const todayStr = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+
+  const usersRes = await ddb.send(new ScanCommand({ TableName: USERS_TABLE }));
+  const users = (usersRes.Items || []).filter(u => u.role === 'user' && !u.disabled);
+
+  let captured = 0;
+  for (const user of users) {
+    const dataRes = await ddb.send(new GetCommand({
+      TableName: DATA_TABLE,
+      Key: { pk: `${user.email}#${intake}` },
+    }));
+    const payload = dataRes.Item?.payload;
+    if (!payload) {
+      console.log(`${user.email} has no entry for ${intake} - skipping snapshot`);
+      continue;
+    }
+
+    await ddb.send(new PutCommand({
+      TableName: SNAPSHOTS_TABLE,
+      Item: {
+        pk:        `${user.email}#${todayStr}`,
+        email:     user.email,
+        date:      todayStr,
+        intake,
+        payload,
+        createdAt: new Date().toISOString(),
+      },
+    }));
+    captured++;
+    console.log(`Snapshot captured for ${user.email}`);
+  }
+
+  return { success: true, captured, total: users.length };
 }

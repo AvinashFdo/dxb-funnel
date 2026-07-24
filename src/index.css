@@ -367,6 +367,13 @@ html, body, #root {
   font-size: 12px;
 }
 
+/* Lets a wide summary-table overflow its scrollable card-body naturally instead of
+   squeezing columns to fit 100% — pairs with a container that has overflow-x: auto. */
+.summary-table-scroll {
+  width: max-content;
+  min-width: 100%;
+}
+
 .summary-table th {
   padding: 8px 10px;
   background: var(--surface2);
