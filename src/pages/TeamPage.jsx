@@ -1,5 +1,5 @@
 ﻿import { useState, useEffect } from 'react';
-import { PILLARS, PILLAR_LIST, PILLAR_COLORS, getStageColor } from '../constants';
+import { PILLARS, PILLAR_LIST, PILLAR_COLORS, getStageColor, stageColorByName } from '../constants';
 import { getTeamData, getUsers, getCourseBranches } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
@@ -425,11 +425,11 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
           <div className="kpi-card">
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
               <div className="kpi-label">{kpiPrefix}Inquiries</div>
-              <div style={{ color: getStageColor(0), opacity: 0.8 }}>
+              <div style={{ color: stageColorByName('Inquiry', stages), opacity: 0.8 }}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
               </div>
             </div>
-            <div className="kpi-value" style={{ color: getStageColor(0) }}>{stageTotal('Inquiry')}</div>
+            <div className="kpi-value" style={{ color: stageColorByName('Inquiry', stages) }}>{stageTotal('Inquiry')}</div>
           </div>
           <div className="kpi-card">
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
@@ -437,11 +437,11 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                 <div className="kpi-label">{kpiPrefix}Leads</div>
                 <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Contacted + Connected</div>
               </div>
-              <div style={{ color: getStageColor(1), opacity: 0.8 }}>
+              <div style={{ color: stageColorByName('Lead (Contacted)', stages), opacity: 0.8 }}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
               </div>
             </div>
-            <div className="kpi-value" style={{ color: getStageColor(1) }}>{stagesTotalByNames(['Lead (Contacted)', 'Lead Connected'])}</div>
+            <div className="kpi-value" style={{ color: stageColorByName('Lead (Contacted)', stages) }}>{stagesTotalByNames(['Lead (Contacted)', 'Lead Connected'])}</div>
           </div>
           <div className="kpi-card">
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
@@ -449,11 +449,11 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                 <div className="kpi-label">{kpiPrefix}Prospects</div>
                 <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Prospect + Hot Prospect</div>
               </div>
-              <div style={{ color: getStageColor(3), opacity: 0.8 }}>
+              <div style={{ color: stageColorByName('Prospect', stages), opacity: 0.8 }}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
               </div>
             </div>
-            <div className="kpi-value" style={{ color: getStageColor(3) }}>{stagesTotalByNames(['Prospect', 'Hot Prospect'])}</div>
+            <div className="kpi-value" style={{ color: stageColorByName('Prospect', stages) }}>{stagesTotalByNames(['Prospect', 'Hot Prospect'])}</div>
           </div>
           <div className="kpi-card">
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
@@ -461,24 +461,24 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                 <div className="kpi-label">{kpiPrefix}Applications</div>
                 <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Sent + Received</div>
               </div>
-              <div style={{ color: getStageColor(5), opacity: 0.8 }}>
+              <div style={{ color: stageColorByName('Application Sent', stages), opacity: 0.8 }}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
               </div>
             </div>
-            <div className="kpi-value" style={{ color: getStageColor(5) }}>{stagesTotalByNames(['Application Sent', 'Application Received'])}</div>
+            <div className="kpi-value" style={{ color: stageColorByName('Application Sent', stages) }}>{stagesTotalByNames(['Application Sent', 'Application Received'])}</div>
           </div>
           <div className="kpi-card">
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
               <div className="kpi-label">{kpiPrefix}Enrolled</div>
-              <div style={{ color: getStageColor(7), opacity: 0.8 }}>
+              <div style={{ color: stageColorByName('Enrolled', stages), opacity: 0.8 }}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
               </div>
             </div>
-            <div className="kpi-value" style={{ color: getStageColor(7) }}>{stageTotal('Enrolled')}</div>
+            <div className="kpi-value" style={{ color: stageColorByName('Enrolled', stages) }}>{stageTotal('Enrolled')}</div>
             <div style={{ marginTop: 8 }}>
               <div style={{ height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden', marginBottom: 4 }}>
                 <div style={{
-                  height: '100%', borderRadius: 2, background: getStageColor(7),
+                  height: '100%', borderRadius: 2, background: stageColorByName('Enrolled', stages),
                   width: `${Math.min(100, totalTarget > 0 ? (stageTotal('Enrolled') / totalTarget) * 100 : 0)}%`,
                   transition: 'width 0.4s ease',
                 }} />
@@ -501,7 +501,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
               <div className="funnel-chart">
                 {nonEnrolledStages.map((stage, i) => {
                   const v = stTotal(filteredAgg, stage.name, filteredCourses);
-                  const color = getStageColor(i);
+                  const color = stage.color || getStageColor(i);
                   const barWidth = inquiryTotal > 0
                     ? Math.min(100, (v / inquiryTotal) * 100)
                     : (v / maxVal) * 100;
@@ -516,7 +516,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                   );
                 })}
                 {enrolledStage && (() => {
-                  const enrolledColor = getStageColor(funnelStages.indexOf(enrolledStage));
+                  const enrolledColor = enrolledStage.color || getStageColor(funnelStages.indexOf(enrolledStage));
                   const enrolledBarWidth = totalTarget > 0
                     ? (enrolledValue > totalTarget ? 100 : (enrolledValue / totalTarget) * 100)
                     : (maxVal > 0 ? (enrolledValue / maxVal) * 100 : 0);

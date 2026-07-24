@@ -83,6 +83,17 @@ export function getStageColor(index) {
   return `hsl(${hue}, 65%, 45%)`;
 }
 
+// Reads a stage's own persisted color field by name. Falls back to the old
+// position-based color (sorted by order) only if that stage has no color set —
+// defensive only, should not normally happen once all stages are backfilled.
+export function stageColorByName(name, allStages) {
+  const stage = (allStages || []).find(s => s.name === name);
+  if (stage?.color) return stage.color;
+  const sorted = [...(allStages || [])].sort((a, b) => a.order - b.order);
+  const idx = sorted.findIndex(s => s.name === name);
+  return idx === -1 ? getStageColor(0) : getStageColor(idx);
+}
+
 export const STAGE_TEXT_COLORS = [
   '#fff', '#fff', '#fff', '#fff', '#fff', '#fff', '#fff', '#fff',
 ];

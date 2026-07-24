@@ -1,5 +1,5 @@
 ﻿import React, { useState, useEffect, useRef } from 'react';
-import { PILLAR_LIST, PILLAR_COLORS, getStageColor } from '../constants';
+import { PILLAR_LIST, PILLAR_COLORS, stageColorByName } from '../constants';
 import { getData, saveData, addStage, updateStage, deleteStage, addCourse, updateCourse, deleteCourse, setTarget, getTeamData, getUsers, getCourseBranches } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
@@ -27,12 +27,6 @@ function calcVariance(courseData) {
   const removed     = courseData?.['Removed'] || 0;
   const sumStages   = leadC + leadCo + prospect + hotProspect + appSent + appReceived + enrolled + removed;
   return inquiry - sumStages;
-}
-
-function stageColorByName(name, allStages) {
-  const sorted = [...allStages].sort((a, b) => a.order - b.order);
-  const idx = sorted.findIndex(s => s.name === name);
-  return idx === -1 ? getStageColor(0) : getStageColor(idx);
 }
 
 function formatStageName(name) {

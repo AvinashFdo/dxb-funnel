@@ -262,14 +262,14 @@ async function getTeamData(intake) {
 // ── Stages handlers ───────────────────────────────────────────────────────────
 
 const DEFAULT_STAGES = [
-  { name: 'Inquiry',              order: 0 },
-  { name: 'Lead (Contacted)',     order: 1 },
-  { name: 'Lead Connected',       order: 2 },
-  { name: 'Prospect',             order: 3 },
-  { name: 'Hot Prospect',         order: 4 },
-  { name: 'Application Sent',     order: 5 },
-  { name: 'Application Received', order: 6 },
-  { name: 'Enrolled',             order: 7 },
+  { name: 'Inquiry',              order: 0, color: '#3b82f6' },
+  { name: 'Lead (Contacted)',     order: 1, color: '#6366f1' },
+  { name: 'Lead Connected',       order: 2, color: '#8b5cf6' },
+  { name: 'Prospect',             order: 3, color: '#ec4899' },
+  { name: 'Hot Prospect',         order: 4, color: '#f59e0b' },
+  { name: 'Application Sent',     order: 5, color: '#ef4444' },
+  { name: 'Application Received', order: 6, color: '#f97316' },
+  { name: 'Enrolled',             order: 7, color: '#22c55e' },
 ];
 
 async function seedStages() {
@@ -293,11 +293,13 @@ async function getStages() {
 }
 
 async function addStage(body) {
-  const { name, order } = body;
+  const { name, order, color } = body;
   if (!name || order === undefined) return err(400, 'name and order required');
+  const item = { name, order, active: true, createdAt: new Date().toISOString() };
+  if (color !== undefined) item.color = color;
   await ddb.send(new PutCommand({
     TableName: STAGES_TABLE,
-    Item: { name, order, active: true, createdAt: new Date().toISOString() },
+    Item: item,
     ConditionExpression: 'attribute_not_exists(#n)',
     ExpressionAttributeNames: { '#n': 'name' },
   }));
@@ -321,7 +323,7 @@ async function updateStage(name, body) {
     await ddb.send(new DeleteCommand({ TableName: STAGES_TABLE, Key: { name } }));
   } else {
     const existing = await getStage(name);
-    const allowed  = ['order', 'active'];
+    const allowed  = ['order', 'active', 'color'];
     const updates  = Object.fromEntries(
       allowed.filter(k => k in body).map(k => [k, body[k]])
     );

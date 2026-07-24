@@ -1,5 +1,5 @@
 ﻿import { useState, useEffect } from 'react';
-import { PILLARS, PILLAR_LIST, PILLAR_COLORS, getStageColor } from '../constants';
+import { PILLARS, PILLAR_LIST, PILLAR_COLORS, getStageColor, stageColorByName } from '../constants';
 import { getData } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
@@ -100,7 +100,7 @@ function FunnelChart({ data, stages, accessibleCourses, totalTarget, isMobile })
 
   const enrolledStage = funnelStages.find(s => s.name === 'Enrolled');
   const enrolledValue = enrolledStage ? stTotal(data, 'Enrolled', accessibleCourses) : 0;
-  const enrolledColor = enrolledStage ? getStageColor(funnelStages.indexOf(enrolledStage)) : '#22c55e';
+  const enrolledColor = enrolledStage?.color || '#22c55e';
   const enrolledBarWidth = totalTarget > 0
     ? Math.min(100, (enrolledValue / totalTarget) * 100)
     : (maxVal > 0 ? (enrolledValue / maxVal) * 100 : 0);
@@ -118,7 +118,7 @@ function FunnelChart({ data, stages, accessibleCourses, totalTarget, isMobile })
     }, 0);
     return inquiryTotal - sumStages;
   })();
-  const forecastColor = getStageColor(8);
+  const forecastColor = stageColorByName('Forecast', stages);
   const removedColor = '#78716c';
 
   return (
@@ -128,7 +128,7 @@ function FunnelChart({ data, stages, accessibleCourses, totalTarget, isMobile })
         <div className="funnel-chart">
           {nonEnrolledStages.map((stage, i) => {
             const v = stTotal(data, stage.name, accessibleCourses);
-            const color = getStageColor(i);
+            const color = stage.color || getStageColor(i);
             const barWidth = inquiryTotal > 0
               ? Math.min(100, (v / inquiryTotal) * 100)
               : (v / maxVal) * 100;
@@ -532,34 +532,34 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>}
             value={stageTotal('Inquiry')}
             label="Inquiries"
-            color={getStageColor(0)}
+            color={stageColorByName('Inquiry', stages)}
           />
           <KpiCard
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>}
             value={stagesTotalByNames(['Lead (Contacted)', 'Lead Connected'])}
             label="Leads"
             subtitle="Contacted + Connected"
-            color={getStageColor(1)}
+            color={stageColorByName('Lead (Contacted)', stages)}
           />
           <KpiCard
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>}
             value={stagesTotalByNames(['Prospect', 'Hot Prospect'])}
             label="Prospects"
             subtitle="Prospect + Hot Prospect"
-            color={getStageColor(3)}
+            color={stageColorByName('Prospect', stages)}
           />
           <KpiCard
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>}
             value={stagesTotalByNames(['Application Sent', 'Application Received'])}
             label="Applications"
             subtitle="Sent + Received"
-            color={getStageColor(5)}
+            color={stageColorByName('Application Sent', stages)}
           />
           <KpiCard
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>}
             value={stageTotal('Enrolled')}
             label="Enrolled"
-            color={getStageColor(7)}
+            color={stageColorByName('Enrolled', stages)}
             target={totalTarget}
           />
         </div>
