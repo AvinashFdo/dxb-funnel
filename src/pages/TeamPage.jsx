@@ -1,6 +1,6 @@
 ﻿import { useState, useEffect } from 'react';
 import { PILLARS, PILLAR_LIST, PILLAR_COLORS, getStageColor } from '../constants';
-import { getTeamData, getUsers } from '../api';
+import { getTeamData, getUsers, getCourseBranches } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
 const AVATAR_PALETTE = ['#0C4A6E', '#2E6FA3', '#C2622D', '#3A7D5B', '#7C3AED', '#BE185D'];
@@ -83,13 +83,14 @@ function aggregateTeamData(teamEntries, activeEmails) {
   return agg;
 }
 
-export default function TeamPage({ intake, stages, courses, targets, teamSelectedCourseId, onTeamCourseFilter, teamSelectedEmail, onTeamMemberFilter, teamSelectedPillar, onTeamPillarFilter }) {
+export default function TeamPage({ intake, stages, courses, targets, branches, teamSelectedCourseId, onTeamCourseFilter, teamSelectedEmail, onTeamMemberFilter, teamSelectedPillar, onTeamPillarFilter, teamSelectedLocation, onTeamLocationFilter }) {
   const { month, year } = intake;
   const isMobile = useIsMobile();
   const [teamEntries, setTeamEntries] = useState({});
   const [loading, setLoading]         = useState(true);
   const [users, setUsers]             = useState([]);
   const [programExpanded, setProgramExpanded] = useState(false);
+  const [locationCourseIds, setLocationCourseIds] = useState(null);
 
   useEffect(() => {
     getUsers()
@@ -104,15 +105,36 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
       .finally(() => setLoading(false));
   }, [year, month]);
 
+  // Row structure (which courses appear at all) for a selected location comes entirely
+  // from funnel-course-branches — never from whether any entry data exists.
+  useEffect(() => {
+    if (!teamSelectedLocation) { setLocationCourseIds(null); return; }
+    getCourseBranches({ branchId: teamSelectedLocation })
+      .then(res => {
+        setLocationCourseIds(new Set((res || []).filter(cb => cb.active === true).map(cb => cb.courseId)));
+      })
+      .catch(() => setLocationCourseIds(new Set()));
+  }, [teamSelectedLocation]);
+
+  const activeBranches = (branches || [])
+    .filter(b => b.active !== false)
+    .sort((a, b) => a.order - b.order);
+
   const visibleStages = stages.filter(s => s.active !== false);
   const breakdownStages = visibleStages.filter(s => !['Forecast', 'Variance', 'Target'].includes(s.name));
-  const activeUserEmails = new Set(users.map(u => u.email));
+  // Reps counted toward every aggregate below: active users, narrowed to the selected location (if any)
+  const activeUserEmails = new Set(
+    users
+      .filter(u => !teamSelectedLocation || u.branchId === teamSelectedLocation)
+      .map(u => u.email)
+  );
   const agg = aggregateTeamData(teamEntries, activeUserEmails);
 
   const filteredCourses = (() => {
     let list = teamSelectedCourseId
       ? (courses || []).filter(c => c.active !== false && c.id === teamSelectedCourseId)
       : (courses || []).filter(c => c.active !== false);
+    if (locationCourseIds !== null) list = list.filter(c => locationCourseIds.has(c.id));
     if (teamSelectedPillar) list = list.filter(c => c.pillar === teamSelectedPillar);
     if (teamSelectedEmail) {
       const userRecord = users.find(u => u.email === teamSelectedEmail);
@@ -208,6 +230,9 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
   const selectedCourseName = teamSelectedCourseId
     ? (courses || []).find(c => c.id === teamSelectedCourseId)?.name
     : null;
+  const selectedLocationName = teamSelectedLocation
+    ? (branches || []).find(b => b.id === teamSelectedLocation)?.name
+    : null;
 
   let summaryTitle = 'Member Summary';
   if (teamSelectedEmail && teamSelectedCourseId) {
@@ -216,13 +241,14 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
     summaryTitle = `${selectedMemberName} - program breakdown`;
   }
 
-  const isFiltered = !!(teamSelectedEmail || teamSelectedCourseId || teamSelectedPillar);
+  const isFiltered = !!(teamSelectedEmail || teamSelectedCourseId || teamSelectedPillar || teamSelectedLocation);
   const kpiPrefix = isFiltered ? '' : 'Team ';
 
   const subtitle = (() => {
     if (!isFiltered) return `Aggregated · ${month} ${year} intake`;
     const parts = [];
     if (selectedMemberName) parts.push(selectedMemberName); else parts.push('All Members');
+    if (selectedLocationName) parts.push(selectedLocationName); else parts.push('All Locations');
     if (teamSelectedPillar) parts.push(teamSelectedPillar); else parts.push('All Pillars');
     if (selectedCourseName) parts.push(selectedCourseName); else parts.push('All Programs');
     parts.push(`${month} ${year}`);
@@ -233,12 +259,12 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
     const handler = () => {
       exportTeamCSV(teamEntries, filteredCourses, visibleStages,
         targets, users, month, year,
-        teamSelectedEmail, teamSelectedCourseId, courses);
+        teamSelectedEmail, teamSelectedCourseId, courses, teamSelectedLocation);
     };
     window.addEventListener('dxb-export-team', handler);
     return () => window.removeEventListener('dxb-export-team', handler);
   }, [teamEntries, filteredCourses, visibleStages, targets,
-    users, month, year, teamSelectedEmail, teamSelectedCourseId, courses]);
+    users, month, year, teamSelectedEmail, teamSelectedCourseId, courses, teamSelectedLocation]);
 
   if (loading) {
     return (
@@ -281,6 +307,27 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                   const name = userRecord?.name || entry?.name || email;
                   return <option key={email} value={email}>{name}</option>;
                 })}
+            </select>
+            <select
+              value={teamSelectedLocation || ''}
+              onChange={e => onTeamLocationFilter(e.target.value || null)}
+              style={{
+                padding: '5px 10px',
+                border: '1px solid var(--border2)',
+                borderRadius: 8,
+                fontSize: 12,
+                fontFamily: 'var(--font)',
+                color: 'var(--text)',
+                background: 'var(--surface)',
+                cursor: 'pointer',
+                outline: 'none',
+                minWidth: 140,
+              }}
+            >
+              <option value="">All Locations</option>
+              {activeBranches.map(b => (
+                <option key={b.id} value={b.id}>{b.name}</option>
+              ))}
             </select>
             <select
               value={teamSelectedPillar || ''}
@@ -338,6 +385,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                     );
                   }
                 }
+                if (locationCourseIds !== null) list = list.filter(c => locationCourseIds.has(c.id));
                 if (teamSelectedPillar) list = list.filter(c => c.pillar === teamSelectedPillar);
                 return list;
               })().map(c => (
@@ -351,6 +399,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
                   onTeamMemberFilter(null);
                   onTeamCourseFilter(null);
                   onTeamPillarFilter(null);
+                  onTeamLocationFilter(null);
                 }}
                 style={{ whiteSpace: 'nowrap' }}
               >
@@ -954,7 +1003,7 @@ export default function TeamPage({ intake, stages, courses, targets, teamSelecte
 
 function exportTeamCSV(teamEntries, filteredCourses, visibleStages,
   targets, users, month, year,
-  teamSelectedEmail, teamSelectedCourseId, courses) {
+  teamSelectedEmail, teamSelectedCourseId, courses, teamSelectedLocation) {
   const stageNames = visibleStages.map(s => s.name);
 
   if (teamSelectedEmail) {
@@ -978,7 +1027,11 @@ function exportTeamCSV(teamEntries, filteredCourses, visibleStages,
   } else {
     const headers = ['Member', 'Program', 'Pillar', ...stageNames, 'Target'];
     const rows = [];
-    const activeEmails = new Set(users.map(u => u.email));
+    const activeEmails = new Set(
+      users
+        .filter(u => !teamSelectedLocation || u.branchId === teamSelectedLocation)
+        .map(u => u.email)
+    );
     Object.entries(teamEntries)
       .filter(([email]) => activeEmails.has(email))
       .forEach(([email, entry]) => {

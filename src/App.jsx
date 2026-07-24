@@ -2,7 +2,7 @@
 import { useMsal, useIsAuthenticated, MsalProvider } from '@azure/msal-react';
 import { InteractionStatus, PublicClientApplication } from '@azure/msal-browser';
 import { msalConfig } from './auth/authConfig';
-import { getUsers, getStages, getCourses, getTargets, getSetting } from './api';
+import { getUsers, getStages, getCourses, getTargets, getSetting, getBranches } from './api';
 import { STAGES as DEFAULT_STAGES, ADMIN_EMAILS } from './constants';
 import { useIsMobile } from './hooks/useIsMobile';
 
@@ -37,10 +37,12 @@ function App() {
   const [stages,       setStages]       = useState([]);
   const [courses,      setCourses]      = useState([]);
   const [targets,      setTargets]      = useState([]);
+  const [branches,     setBranches]     = useState([]);
   const [selectedCourseId, setSelectedCourseId] = useState(null);
   const [teamSelectedCourseId, setTeamSelectedCourseId] = useState(null);
   const [teamSelectedEmail, setTeamSelectedEmail] = useState(null);
   const [teamSelectedPillar, setTeamSelectedPillar] = useState(null);
+  const [teamSelectedLocation, setTeamSelectedLocation] = useState(null);
   const [viewMode, setViewMode] = useState('default');
 
   const handleExport = () => {
@@ -123,6 +125,14 @@ function App() {
   useEffect(() => {
     if (!appUser) return;
     fetchCourses();
+  }, [appUser]);
+
+  // ── Fetch locations (branches) from API once appUser is loaded ────────────
+  useEffect(() => {
+    if (!appUser) return;
+    getBranches()
+      .then(res => setBranches(res || []))
+      .catch(() => setBranches([]));
   }, [appUser]);
 
   // ── Fetch targets when appUser, year or month changes ────────────────────
@@ -220,12 +230,12 @@ function App() {
   const page = (() => {
     switch (currentPage) {
       case 'dashboard': return <DashboardPage appUser={effectiveUser} intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} />;
-      case 'team':      return <TeamPage      intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} teamSelectedCourseId={teamSelectedCourseId} onTeamCourseFilter={setTeamSelectedCourseId} teamSelectedEmail={teamSelectedEmail} onTeamMemberFilter={(email) => { setTeamSelectedEmail(email); setTeamSelectedCourseId(null); setTeamSelectedPillar(null); }} teamSelectedPillar={teamSelectedPillar} onTeamPillarFilter={setTeamSelectedPillar} />;
+      case 'team':      return <TeamPage      intake={intake} stages={stages} courses={courses} targets={targets} branches={branches} refreshTargets={() => fetchTargets(year, month)} teamSelectedCourseId={teamSelectedCourseId} onTeamCourseFilter={setTeamSelectedCourseId} teamSelectedEmail={teamSelectedEmail} onTeamMemberFilter={(email) => { setTeamSelectedEmail(email); setTeamSelectedCourseId(null); setTeamSelectedPillar(null); setTeamSelectedLocation(null); }} teamSelectedPillar={teamSelectedPillar} onTeamPillarFilter={setTeamSelectedPillar} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
       case 'admin':
         return (appUser.role === 'admin' || appUser.role === 'manager')
           ? <AdminPage appUser={appUser} courses={courses} />
-          : <EntryPage appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={setViewMode} realRole={appUser?.role} />;
-      default:          return <EntryPage     appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={setViewMode} realRole={appUser?.role} />;
+          : <EntryPage appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={setViewMode} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
+      default:          return <EntryPage     appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={setViewMode} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
     }
   })();
 

@@ -1,6 +1,6 @@
 ﻿import React, { useState, useEffect, useRef } from 'react';
 import { PILLAR_LIST, PILLAR_COLORS, getStageColor } from '../constants';
-import { getData, saveData, addStage, updateStage, deleteStage, addCourse, updateCourse, deleteCourse, setTarget, getTeamData } from '../api';
+import { getData, saveData, addStage, updateStage, deleteStage, addCourse, updateCourse, deleteCourse, setTarget, getTeamData, getUsers, getCourseBranches } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
 const CALCULATED_STAGES = ['Forecast', 'Variance'];
@@ -49,7 +49,7 @@ function formatStageName(name) {
   );
 }
 
-export default function EntryPage({ appUser, intake, stages, refreshStages, courses, refreshCourses, targets, refreshTargets, viewMode, onViewModeChange, realRole }) {
+export default function EntryPage({ appUser, intake, stages, refreshStages, courses, refreshCourses, targets, refreshTargets, viewMode, onViewModeChange, realRole, branches, teamSelectedLocation, onTeamLocationFilter }) {
   const { month, year } = intake;
   const isMobile = useIsMobile();
   const [data, setData]         = useState({});
@@ -68,11 +68,20 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [addingCoursePillar, setAddingCoursePillar] = useState(null);
   const [newCourseName, setNewCourseName]           = useState('');
   const [localTargets, setLocalTargets]             = useState({});
+  const [teamUsers, setTeamUsers]                   = useState([]);
+  const [locationCourseIds, setLocationCourseIds]   = useState(null);
 
   const isAdminOrManager = appUser?.role === 'admin' || appUser?.role === 'manager';
 
+  const activeBranches = (branches || [])
+    .filter(b => b.active !== false)
+    .sort((a, b) => a.order - b.order);
+  const selectedLocationName = teamSelectedLocation
+    ? activeBranches.find(b => b.id === teamSelectedLocation)?.name
+    : null;
+
   const pageSubtitle = isAdminOrManager
-    ? `Aggregated · ${month} ${year} intake`
+    ? `Aggregated${selectedLocationName ? ` · ${selectedLocationName}` : ''} · ${month} ${year} intake`
     : `${appUser?.name} · ${month} ${year} intake`;
 
   const userCourseIds = isAdminOrManager
@@ -85,6 +94,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
         if (c.pillar !== pillar) return false;
         if (c.active === false && !editMode) return false;
         if (userCourseIds !== null && !userCourseIds.includes(c.id)) return false;
+        if (locationCourseIds !== null && !locationCourseIds.has(c.id)) return false;
         return true;
       })
       .sort((a, b) => a.order - b.order);
@@ -96,13 +106,38 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     : stages.filter(s => s.active !== false);
 
   useEffect(() => {
+    if (!isAdminOrManager) return;
+    getUsers()
+      .then(res => setTeamUsers(res || []))
+      .catch(() => setTeamUsers([]));
+  }, [isAdminOrManager]);
+
+  // Row structure (which courses appear at all) for a selected location comes entirely
+  // from funnel-course-branches — never from whether any entry data exists.
+  useEffect(() => {
+    if (!isAdminOrManager || !teamSelectedLocation) {
+      setLocationCourseIds(null);
+      return;
+    }
+    getCourseBranches({ branchId: teamSelectedLocation })
+      .then(res => {
+        setLocationCourseIds(new Set((res || []).filter(cb => cb.active === true).map(cb => cb.courseId)));
+      })
+      .catch(() => setLocationCourseIds(new Set()));
+  }, [isAdminOrManager, teamSelectedLocation]);
+
+  useEffect(() => {
     if (!appUser?.email) return;
     setLoading(true);
     if (isAdminOrManager) {
       getTeamData(year, month)
         .then(res => {
           const agg = {};
-          Object.values(res || {}).forEach(entry => {
+          Object.entries(res || {}).forEach(([email, entry]) => {
+            if (teamSelectedLocation) {
+              const userRecord = teamUsers.find(u => u.email === email);
+              if (userRecord?.branchId !== teamSelectedLocation) return;
+            }
             const payload = entry?.payload || {};
             Object.entries(payload).forEach(([course, stageMap]) => {
               if (!agg[course]) agg[course] = {};
@@ -123,7 +158,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
         .catch(() => setData({}))
         .finally(() => setLoading(false));
     }
-  }, [appUser?.email, isAdminOrManager, year, month]);
+  }, [appUser?.email, isAdminOrManager, year, month, teamSelectedLocation, teamUsers]);
 
   const triggerSave = (newData) => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -278,6 +313,29 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            {isAdminOrManager && (
+              <select
+                value={teamSelectedLocation || ''}
+                onChange={e => onTeamLocationFilter(e.target.value || null)}
+                style={{
+                  padding: '5px 10px',
+                  border: '1px solid var(--border2)',
+                  borderRadius: 8,
+                  fontSize: 12,
+                  fontFamily: 'var(--font)',
+                  color: 'var(--text)',
+                  background: 'var(--surface)',
+                  cursor: 'pointer',
+                  outline: 'none',
+                  minWidth: 140,
+                }}
+              >
+                <option value="">All Locations</option>
+                {activeBranches.map(b => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
+            )}
             {!isAdminOrManager && <div className={`save-status ${saveStatus}`}>{saveLabel}</div>}
             {(realRole === 'admin' || realRole === 'manager') &&
               (appUser?.courses || []).length > 0 && (
