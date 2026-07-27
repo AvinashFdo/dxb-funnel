@@ -152,7 +152,20 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
   );
   const agg = aggregateTeamData(teamEntries, activeUserEmails);
 
+  // Derived labels for member/course filter
+  const selectedMemberRecord = teamSelectedEmail
+    ? users.find(u => u.email === teamSelectedEmail)
+    : null;
+
+  // Location filter always wins, even over a specific member's real data: if the
+  // selected member isn't actually assigned to the selected location, none of their
+  // data should ever surface, regardless of which courses that location happens to offer.
+  const memberExcludedByLocation = !!(
+    teamSelectedEmail && teamSelectedLocation && selectedMemberRecord?.branchId !== teamSelectedLocation
+  );
+
   const filteredCourses = (() => {
+    if (memberExcludedByLocation) return [];
     let list = teamSelectedCourseId
       ? (courses || []).filter(c => c.active !== false && c.id === teamSelectedCourseId)
       : (courses || []).filter(c => c.active !== false);
@@ -178,6 +191,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
   })();
 
   const filteredAgg = (() => {
+    if (memberExcludedByLocation) return {};
     if (!teamSelectedEmail) return agg;
     const entry = teamEntries[teamSelectedEmail];
     const payload = entry?.payload || {};
@@ -246,10 +260,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
       })
     : members;
 
-  // Derived labels for member/course filter
-  const selectedMemberRecord = teamSelectedEmail
-    ? users.find(u => u.email === teamSelectedEmail)
-    : null;
+  // Derived labels for member/course filter (selectedMemberRecord computed above)
   const selectedMemberName = selectedMemberRecord?.name
     || (teamSelectedEmail ? (teamEntries[teamSelectedEmail]?.name || teamSelectedEmail) : null);
   const selectedCourseName = teamSelectedCourseId
