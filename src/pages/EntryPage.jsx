@@ -66,6 +66,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [localTargets, setLocalTargets]             = useState({});
   const [teamUsers, setTeamUsers]                   = useState([]);
   const [locationCourseIds, setLocationCourseIds]   = useState(null);
+  const [locationModalOpen, setLocationModalOpen]   = useState(false);
   const dataRequestId = useRef(0);
 
   const isAdminOrManager = appUser?.role === 'admin' || appUser?.role === 'manager';
@@ -81,9 +82,12 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     ? `Aggregated${selectedLocationName ? ` · ${selectedLocationName}` : ''} · ${month} ${year} intake`
     : `${appUser?.name} · ${month} ${year} intake`;
 
+  // A rep's own EntryPage isn't location-switcher-aware (that's a later stage of this
+  // redesign) — for now it shows the union of their courses across ALL assigned locations,
+  // same as it effectively did before locations existed.
   const userCourseIds = isAdminOrManager
     ? null
-    : (appUser?.courses || []);
+    : [...new Set(Object.values(appUser?.coursesByBranch || {}).flat())];
 
   const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
     acc[pillar] = (courses || [])
@@ -109,14 +113,25 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
       .catch(() => setTeamUsers([]));
   }, [isAdminOrManager]);
 
-  // Row structure (which courses appear at all) for a selected location comes entirely
-  // from funnel-course-branches — never from whether any entry data exists.
+  // The location switcher modal has no input field of its own to hang an Escape onKeyDown off
+  // of (unlike e.g. the Add Location modal's name field), so it gets its own listener instead.
   useEffect(() => {
-    if (!isAdminOrManager || !teamSelectedLocation) {
+    if (!locationModalOpen) return;
+    const handler = e => { if (e.key === 'Escape') setLocationModalOpen(false); };
+    document.addEventListener('keydown', handler);
+    return () => document.removeEventListener('keydown', handler);
+  }, [locationModalOpen]);
+
+  // Row structure (which courses appear at all) for the active location selection comes
+  // entirely from funnel-course-branches — never from whether any entry data exists. A specific
+  // location scopes to that location's availability; "All Locations" (no branchId) scopes to the
+  // union of every location's availability, so a course offered nowhere still doesn't show up.
+  useEffect(() => {
+    if (!isAdminOrManager) {
       setLocationCourseIds(null);
       return;
     }
-    getCourseBranches({ branchId: teamSelectedLocation })
+    getCourseBranches(teamSelectedLocation ? { branchId: teamSelectedLocation } : {})
       .then(res => {
         setLocationCourseIds(new Set((res || []).filter(cb => cb.active === true).map(cb => cb.courseId)));
       })
@@ -133,12 +148,28 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
           if (requestId !== dataRequestId.current) return; // superseded by a newer fetch
           const agg = {};
           Object.entries(res || {}).forEach(([email, entry]) => {
+            const userRecord = teamUsers.find(u => u.email === email);
+            // A specific pill: user must be assigned to that location, scoped to only
+            // their courses assigned under that location's coursesByBranch entry.
+            // "All Locations": every user, scoped to the union of their courses across
+            // ALL of their assigned locations' coursesByBranch entries. A course id
+            // repeated under 2+ of a user's own locations still collapses to one Set
+            // entry, and each user's payload only ever has one real entry per course
+            // anyway — so a shared course (e.g. one rep assigned it under both Dubai
+            // and South Africa) is counted exactly once here, never twice.
+            let allowedCourseIds;
             if (teamSelectedLocation) {
-              const userRecord = teamUsers.find(u => u.email === email);
-              if (userRecord?.branchId !== teamSelectedLocation) return;
+              if (!userRecord?.branchIds?.includes(teamSelectedLocation)) return;
+              allowedCourseIds = new Set(userRecord.coursesByBranch?.[teamSelectedLocation] || []);
+            } else {
+              allowedCourseIds = new Set(Object.values(userRecord?.coursesByBranch || {}).flat());
             }
+            const allowedCourseNames = new Set(
+              (courses || []).filter(c => allowedCourseIds.has(c.id)).map(c => c.name)
+            );
             const payload = entry?.payload || {};
             Object.entries(payload).forEach(([course, stageMap]) => {
+              if (!allowedCourseNames.has(course)) return;
               if (!agg[course]) agg[course] = {};
               Object.entries(stageMap).forEach(([stage, val]) => {
                 agg[course][stage] = (agg[course][stage] || 0) + (val || 0);
@@ -158,7 +189,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
         .catch(() => { if (requestId === dataRequestId.current) setData({}); })
         .finally(() => { if (requestId === dataRequestId.current) setLoading(false); });
     }
-  }, [appUser?.email, isAdminOrManager, year, month, teamSelectedLocation, teamUsers]);
+  }, [appUser?.email, isAdminOrManager, year, month, teamSelectedLocation, teamUsers, courses]);
 
   const triggerSave = (newData) => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -323,31 +354,27 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             {isAdminOrManager && (
-              <select
-                value={teamSelectedLocation || ''}
-                onChange={e => onTeamLocationFilter(e.target.value || null)}
-                style={{
-                  padding: '5px 10px',
-                  border: '1px solid var(--border2)',
-                  borderRadius: 8,
-                  fontSize: 12,
-                  fontFamily: 'var(--font)',
-                  color: 'var(--text)',
-                  background: 'var(--surface)',
-                  cursor: 'pointer',
-                  outline: 'none',
-                  minWidth: 140,
-                }}
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => setLocationModalOpen(true)}
+                style={{ display: 'flex', alignItems: 'center', gap: 6 }}
               >
-                <option value="">All Locations</option>
-                {activeBranches.map(b => (
-                  <option key={b.id} value={b.id}>{b.name}</option>
-                ))}
-              </select>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
+                  <circle cx="12" cy="10" r="3"/>
+                </svg>
+                {selectedLocationName || 'All Locations'}
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="17 1 21 5 17 9"/>
+                  <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+                  <polyline points="7 23 3 19 7 15"/>
+                  <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+                </svg>
+              </button>
             )}
             {!isAdminOrManager && <div className={`save-status ${saveStatus}`}>{saveLabel}</div>}
             {(realRole === 'admin' || realRole === 'manager') &&
-              (appUser?.courses || []).length > 0 && (
+              Object.values(appUser?.coursesByBranch || {}).flat().length > 0 && (
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                 <span style={{ fontSize: 12, fontWeight: 600, color: viewMode === 'user' ? 'var(--accent)' : 'var(--text2)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                   My User View
@@ -374,7 +401,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                 </div>
               </label>
             )}
-            {!isAdminOrManager && (appUser?.role === 'user' || (appUser?.role === 'manager' && (appUser?.courses || []).length > 0)) && (
+            {!isAdminOrManager && (appUser?.role === 'user' || (appUser?.role === 'manager' && Object.values(appUser?.coursesByBranch || {}).flat().length > 0)) && (
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={handleConfirmUpdate}
@@ -877,6 +904,62 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
           </table>
         </div>
       </div>
+      {locationModalOpen && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setLocationModalOpen(false)}>
+          <div className="modal" style={{ maxWidth: 340 }}>
+            <div className="modal-header">
+              <span className="modal-title">Select Location</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setLocationModalOpen(false)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <button
+                onClick={() => { onTeamLocationFilter(null); setLocationModalOpen(false); }}
+                style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,
+                  border: 'none', cursor: 'pointer', fontSize: 13, fontFamily: 'var(--font)',
+                  background: !teamSelectedLocation ? 'var(--accent-lt)' : 'transparent',
+                  color: !teamSelectedLocation ? 'var(--accent)' : 'var(--text)',
+                  fontWeight: !teamSelectedLocation ? 700 : 400,
+                }}
+              >
+                All Locations
+                {!teamSelectedLocation && (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="20 6 9 17 4 12"/>
+                  </svg>
+                )}
+              </button>
+              {activeBranches.map(b => (
+                <button
+                  key={b.id}
+                  onClick={() => { onTeamLocationFilter(b.id); setLocationModalOpen(false); }}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,
+                    border: 'none', cursor: 'pointer', fontSize: 13, fontFamily: 'var(--font)',
+                    background: teamSelectedLocation === b.id ? 'var(--accent-lt)' : 'transparent',
+                    color: teamSelectedLocation === b.id ? 'var(--accent)' : 'var(--text)',
+                    fontWeight: teamSelectedLocation === b.id ? 700 : 400,
+                  }}
+                >
+                  {b.name}
+                  {teamSelectedLocation === b.id && (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="20 6 9 17 4 12"/>
+                    </svg>
+                  )}
+                </button>
+              ))}
+              {activeBranches.length === 0 && (
+                <div style={{ fontSize: 12, color: 'var(--text3)', padding: '8px 12px' }}>
+                  No locations yet — add one in Manage Locations.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       {confirmModal && (
         <div className="modal-overlay" onClick={() => setConfirmModal(null)}>
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 380 }}>
