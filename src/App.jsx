@@ -12,6 +12,7 @@ import SubBar      from './components/SubBar';
 import EntryPage   from './pages/EntryPage';
 import DashboardPage from './pages/DashboardPage';
 import TeamPage    from './pages/TeamPage';
+import ProgressionReportPage from './pages/ProgressionReportPage';
 import AdminPage   from './pages/AdminPage';
 
 // ── MSAL instance (created once outside React) ───────────────────────────────
@@ -231,6 +232,7 @@ function App() {
     switch (currentPage) {
       case 'dashboard': return <DashboardPage appUser={effectiveUser} intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} />;
       case 'team':      return <TeamPage      intake={intake} stages={stages} courses={courses} targets={targets} branches={branches} refreshTargets={() => fetchTargets(year, month)} teamSelectedCourseId={teamSelectedCourseId} onTeamCourseFilter={setTeamSelectedCourseId} teamSelectedEmail={teamSelectedEmail} onTeamMemberFilter={(email) => { setTeamSelectedEmail(email); setTeamSelectedCourseId(null); setTeamSelectedPillar(null); setTeamSelectedLocation(null); }} teamSelectedPillar={teamSelectedPillar} onTeamPillarFilter={setTeamSelectedPillar} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
+      case 'progression': return <ProgressionReportPage appUser={appUser} courses={courses} />;
       case 'admin':
         return (appUser.role === 'admin' || appUser.role === 'manager')
           ? <AdminPage appUser={appUser} courses={courses} />

@@ -19,7 +19,10 @@ export default function SubBar({ currentPage, onNavigate, appUser, intake, onExp
   const tabs = [
     { id: 'entry',     label: entryLabel },
     { id: 'dashboard', label: 'My Dashboard' },
-    ...((appUser?.role === 'admin' || appUser?.role === 'manager') ? [{ id: 'team', label: 'Team Dashboard' }] : []),
+    ...((appUser?.role === 'admin' || appUser?.role === 'manager') ? [
+      { id: 'team',        label: 'Team Dashboard' },
+      { id: 'progression', label: 'Progression Report' },
+    ] : []),
   ];
 
   const tabRow = (

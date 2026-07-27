@@ -98,3 +98,13 @@ export const getSetting = (key) =>
 
 export const putSetting = (key, value) =>
   api.put(`/settings/${encodeURIComponent(key)}`, { value }).then(r => r.data);
+
+// ── Snapshots ────────────────────────────────────────────────────────────────
+
+export const getSnapshots = ({ email, startDate, endDate } = {}) => {
+  const params = [];
+  if (email)     params.push(`email=${encodeURIComponent(email)}`);
+  if (startDate) params.push(`startDate=${encodeURIComponent(startDate)}`);
+  if (endDate)   params.push(`endDate=${encodeURIComponent(endDate)}`);
+  return api.get(`/snapshots${params.length ? `?${params.join('&')}` : ''}`).then(r => r.data);
+};
