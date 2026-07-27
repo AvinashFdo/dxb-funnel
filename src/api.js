@@ -101,10 +101,11 @@ export const putSetting = (key, value) =>
 
 // ── Snapshots ────────────────────────────────────────────────────────────────
 
-export const getSnapshots = ({ email, startDate, endDate } = {}) => {
+export const getSnapshots = ({ email, startDate, endDate, intake } = {}) => {
   const params = [];
   if (email)     params.push(`email=${encodeURIComponent(email)}`);
   if (startDate) params.push(`startDate=${encodeURIComponent(startDate)}`);
   if (endDate)   params.push(`endDate=${encodeURIComponent(endDate)}`);
+  if (intake)    params.push(`intake=${encodeURIComponent(intake)}`);
   return api.get(`/snapshots${params.length ? `?${params.join('&')}` : ''}`).then(r => r.data);
 };

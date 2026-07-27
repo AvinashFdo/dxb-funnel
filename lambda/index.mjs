@@ -156,8 +156,8 @@ export const handler = async (event) => {
 
     // ── Snapshots ─────────────────────────────────────────────────────────────
     if (path === '/snapshots') {
-      const { email, startDate, endDate } = event.queryStringParameters || {};
-      if (method === 'GET') return await getSnapshots(email, startDate, endDate);
+      const { email, startDate, endDate, intake } = event.queryStringParameters || {};
+      if (method === 'GET') return await getSnapshots(email, startDate, endDate, intake);
     }
 
     // ── Settings ──────────────────────────────────────────────────────────────
@@ -556,7 +556,7 @@ async function putSettingHandler(key, body) {
 // ── Snapshots handlers ────────────────────────────────────────────────────────
 // Key format: "{email}#{date}"  e.g. "john@org.com#2026-07-24"
 
-async function getSnapshots(email, startDate, endDate) {
+async function getSnapshots(email, startDate, endDate, intake) {
   if (!email) return err(400, 'email query parameter required');
   const res = await ddb.send(new ScanCommand({
     TableName: SNAPSHOTS_TABLE,
@@ -567,6 +567,7 @@ async function getSnapshots(email, startDate, endDate) {
   let items = res.Items || [];
   if (startDate) items = items.filter(i => i.date >= startDate);
   if (endDate)   items = items.filter(i => i.date <= endDate);
+  if (intake)    items = items.filter(i => i.intake === intake); // omitted → no intake filtering, unchanged behavior
   items.sort((a, b) => a.date.localeCompare(b.date));
   return ok(items);
 }

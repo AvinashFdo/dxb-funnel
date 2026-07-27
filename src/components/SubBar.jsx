@@ -21,7 +21,7 @@ export default function SubBar({ currentPage, onNavigate, appUser, intake, onExp
     { id: 'dashboard', label: 'My Dashboard' },
     ...((appUser?.role === 'admin' || appUser?.role === 'manager') ? [
       { id: 'team',        label: 'Team Dashboard' },
-      { id: 'progression', label: 'Progression Report' },
+      { id: 'progression', label: 'Progression' },
     ] : []),
   ];
 

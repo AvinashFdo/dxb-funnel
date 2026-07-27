@@ -1,7 +1,217 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import jsPDF from 'jspdf';
+import autoTable, { applyPlugin } from 'jspdf-autotable';
+import html2canvas from 'html2canvas';
+
+// autoTable(doc, options) (the functional API, used below) does NOT itself attach
+// doc.autoTableText()/doc.autoTable() — those are only registered via this side-effect
+// call, which the library's own CJS/UMD default-import path runs automatically but the
+// ESM functional import does not. Verified directly: without this, doc.autoTableText is
+// undefined; with it, every `new jsPDF()` instance gets it. Needed below to draw a
+// cell's delta text in a different color from its main value on the very same line,
+// using the library's own text-positioning math instead of reimplementing it by hand.
+applyPlugin(jsPDF);
 import { PILLAR_LIST, PILLAR_COLORS, stageColorByName } from '../constants';
 import { getUsers, getSnapshots } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
+
+// Matches the existing CSV export convention (DashboardPage.jsx/TeamPage.jsx/EntryPage.jsx
+// all do `.replace(/\s+/g, '-')` and nothing else) — extended with a stripping pass for
+// characters that convention never had to handle before, like the parentheses in
+// "Overall Progress (All Programs)".
+function sanitizeForFilename(str) {
+  return (str || '')
+    .replace(/\s+/g, '-')
+    .replace(/[^\w-]/g, '');
+}
+
+// jspdf-autotable's Color type accepts [r,g,b] | number | string | false — an explicit
+// RGB array is used rather than handing it a raw hex string, since that relies on
+// jsPDF's own internal color-string parsing being reliable across versions, which
+// isn't worth gambling on when a same-page precedent already exists: matches the exact
+// bit-shift hex parsing TeamPage.jsx/DashboardPage.jsx's darkenColor() already uses.
+function hexToRgb(hex) {
+  if (!hex || !hex.startsWith('#')) return [0, 0, 0];
+  const num = parseInt(hex.replace('#', ''), 16);
+  return [(num >> 16) & 0xff, (num >> 8) & 0xff, num & 0xff];
+}
+
+// Matches var(--green)/var(--red) from index.css exactly — the same convention already
+// used for the on-screen delta triangles.
+const PDF_DELTA_UP_RGB = hexToRgb('#16a34a');
+const PDF_DELTA_DOWN_RGB = hexToRgb('#dc2626');
+
+// This table uses the 'grid' theme, whose default body textColor is grayscale 80 (see
+// jspdf-autotable's getTheme('grid').table.textColor) — reused as-is so the manually
+// drawn main value matches exactly what autoTable's own default drawing would have used.
+const PDF_BODY_TEXT_COLOR = 80;
+
+// Cell text is built as "value" or "value ( +N)"/"value (-N)" — DELTA_PATTERN just
+// detects a delta is present; DELTA_SPLIT_PATTERN captures the value and the
+// "(sign)(delta)" portion (with its own leading space) separately so they can be drawn
+// in two different colors on the same line.
+const DELTA_PATTERN = /\(([+-]\d+)\)$/;
+const DELTA_SPLIT_PATTERN = /^(.*?)(\s*\(([+-]\d+)\))$/;
+
+// Variance is a diagnostic delta (inquiry minus the rest of the funnel) that can go
+// negative and isn't itself a pipeline "count" the way every other stage is — plotting
+// it as a line alongside real counts would put it on a misleading shared y-axis and
+// invite comparing it against Target/Enrolled as if it were the same kind of quantity.
+// It stays text-only in the table (as it already is everywhere else in this app) and is
+// excluded from the chart's line set.
+const CHART_EXCLUDED_STAGES = ['Variance'];
+
+// Sums one stage's per-date value across every selected course, reusing each course's
+// already-built buildStageSeries() output rather than recomputing anything. A date only
+// becomes a real (non-null) point if AT LEAST ONE course has actual data that day; a
+// course with no data that day contributes 0 to the sum rather than forcing a gap on its
+// own. Only when every selected course is null that day does the combined point go null
+// too, matching "gap only where none of the selected courses have data for that date".
+function combineStageSeries(dates, courseSeriesData, stageName) {
+  return dates.map((_, i) => {
+    let anyData = false;
+    let sum = 0;
+    courseSeriesData.forEach(({ seriesByStage }) => {
+      const v = seriesByStage[stageName][i].value;
+      if (v !== null) { anyData = true; sum += v; }
+    });
+    return anyData ? sum : null;
+  });
+}
+
+// Table rows need { date, value, delta } per cell, same as buildStageSeries() produces
+// for a single course. Reuses combineStageSeries() for the actual summing (not a second
+// implementation of it) and layers the identical delta-vs-previous-actual-data-point walk
+// from buildStageSeries on top of the already-summed values.
+function combineStageSeriesWithDelta(dates, courseSeriesData, stageName) {
+  const values = combineStageSeries(dates, courseSeriesData, stageName);
+  if (stageName === 'Target') {
+    return dates.map((date, i) => ({ date, value: values[i], delta: null }));
+  }
+  let lastActual = null;
+  return dates.map((date, i) => {
+    const value = values[i];
+    let delta = null;
+    if (value !== null && lastActual !== null) delta = value - lastActual;
+    if (value !== null) lastActual = value;
+    return { date, value, delta };
+  });
+}
+
+// Reshapes a stage->series map (or a plain stage->values array, for the combined case)
+// into the [{ date, StageA: v, StageB: v, ... }] shape Recharts expects — pure
+// restructuring of data already computed by buildStageSeries/combineStageSeries, no
+// independent recalculation.
+function toChartData(dates, valuesByStage) {
+  return dates.map((date, i) => {
+    const row = { date };
+    Object.keys(valuesByStage).forEach(name => { row[name] = valuesByStage[name][i]; });
+    return row;
+  });
+}
+
+function ProgressionChart({ title, data, chartStages, stages, containerRef }) {
+  const [hiddenStages, setHiddenStages] = useState(() => new Set());
+
+  const toggleStage = (name) => {
+    setHiddenStages(prev => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name); else next.add(name);
+      return next;
+    });
+  };
+
+  // A plain <Legend payload={...}> does NOT preserve the order given to it here —
+  // verified in an isolated test harness that Recharts 3.10.1 re-sorts the legend
+  // alphabetically (Application Received, Application Sent, Approved, Enrolled,
+  // Forecast, Hot Prospect, Inquiry, ...) regardless of the payload/child order passed
+  // in. A fully custom content renderer is what actually bypasses that and renders
+  // chartStages (already sorted by stage.order) in the order given — confirmed by
+  // re-running the same harness with this approach and reading the resulting DOM order.
+  const renderLegend = () => (
+    <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+      {chartStages.map(s => {
+        const color = s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages);
+        const isHidden = hiddenStages.has(s.name);
+        return (
+          <li
+            key={s.name}
+            onClick={() => toggleStage(s.name)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer',
+              padding: '3px 0', fontSize: 11,
+              color: isHidden ? 'var(--text3)' : 'var(--text2)',
+              textDecoration: isHidden ? 'line-through' : 'none',
+            }}
+          >
+            <span style={{ width: 10, height: 10, borderRadius: 2, background: color, flexShrink: 0, opacity: isHidden ? 0.4 : 1, display: 'inline-block' }} />
+            {s.name}
+          </li>
+        );
+      })}
+    </ul>
+  );
+
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="card-header"><span className="card-title">{title}</span></div>
+      <div className="card-body">
+        {/* Legend lives OUTSIDE the LineChart entirely as a plain flex sibling, rather
+            than as a Recharts-positioned sub-component reserved for via a large chart
+            margin — the previous approach (margin.right: 150 + <Legend align="right">)
+            left the plot+legend pair looking cramped on the left with dead space beyond
+            them. A flex row with the chart at flex:1 and the legend as a fixed-width
+            column immediately beside it fills the full card width predictably. */}
+        <div ref={containerRef} style={{ display: 'flex', gap: 16, alignItems: 'stretch', background: 'var(--surface)' }}>
+          <div style={{ flex: 1, minWidth: 0, height: 420 }}>
+            {/* initialDimension: verified in a test harness that ResponsiveContainer's
+                ResizeObserver-based measurement can stall well past its normal first-fire
+                delay when nested inside a flex item (unlike a plain block child) — this
+                gives it an immediate fallback size so the chart isn't blank while waiting,
+                and it still adopts the real measured width once that measurement lands. */}
+            <ResponsiveContainer initialDimension={{ width: 520, height: 420 }}>
+              <LineChart data={data} margin={{ top: 8, right: 20, left: 20, bottom: 20 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                <XAxis
+                  dataKey="date"
+                  tick={{ fontSize: 10, fill: 'var(--text3)' }}
+                  minTickGap={24}
+                  label={{ value: 'Date', position: 'insideBottom', offset: -5, fill: 'var(--text3)', fontSize: 11 }}
+                />
+                <YAxis
+                  tick={{ fontSize: 10, fill: 'var(--text3)' }}
+                  allowDecimals={false}
+                  label={{ value: 'Count', angle: -90, position: 'insideLeft', fill: 'var(--text3)', fontSize: 11 }}
+                />
+                <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8 }} />
+                {chartStages.map(s => (
+                  <Line
+                    key={s.name}
+                    type="monotone"
+                    dataKey={s.name}
+                    stroke={s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages)}
+                    strokeWidth={2}
+                    dot={{ r: 2 }}
+                    hide={hiddenStages.has(s.name)}
+                    // Recharts' own default for connectNulls is false — a null point already
+                    // breaks the line into separate segments rather than drawing through it
+                    // as a false zero. Set explicitly so that intent isn't left implicit.
+                    connectNulls={false}
+                    isAnimationActive={false}
+                  />
+                ))}
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+          <div style={{ width: 160, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+            {renderLegend()}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const filterControlStyle = {
   padding: '5px 10px',
@@ -117,20 +327,105 @@ function buildStageSeries(dates, snapshotsByDate, courseName, stageName, targetV
   });
 }
 
-export default function ProgressionReportPage({ appUser, courses, stages, targets }) {
+// Single table renderer shared by the 1-course case and the combined (2+/Overall
+// Progress) case — the only difference between them is which seriesByStage map is
+// passed in (a single course's buildStageSeries output, or the combined
+// combineStageSeriesWithDelta output); the rows/columns/delta rendering are identical.
+function renderProgressionTable(heading, dates, visibleStages, stages, seriesByStage) {
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="card-header"><span className="card-title">{heading}</span></div>
+      <div className="card-body" style={{ padding: 0 }}>
+        <div className="entry-table-wrap" style={{ border: 'none', borderRadius: 0, boxShadow: 'none', maxHeight: 'none' }}>
+          <table className="entry-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                {visibleStages.map(s => (
+                  <th key={s.name} style={{ background: s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages), color: '#fff' }}>
+                    {formatStageName(s.name)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {dates.map((date, i) => (
+                <tr key={date}>
+                  <td>{date}</td>
+                  {visibleStages.map(s => {
+                    const { value, delta } = seriesByStage[s.name][i];
+                    const display = value === null ? '-' : value;
+                    const valueColor = s.name === 'Variance'
+                      ? (value === null ? 'var(--text3)'
+                        : value < 0 ? 'var(--red)'
+                        : value > 5 ? 'var(--amber)'
+                        : 'var(--green)')
+                      : 'var(--text)';
+                    return (
+                      <td key={s.name}>
+                        {/* Outer flex centers the number span itself; the number span's own box
+                            (minWidth, textAlign) never changes size based on delta presence, since
+                            the delta badge is positioned absolutely — taken out of flow entirely —
+                            so it can never push the number left/right. */}
+                        <div style={{ display: 'flex', justifyContent: 'center' }}>
+                          <span style={{
+                            position: 'relative', display: 'inline-block',
+                            minWidth: 20, textAlign: 'center',
+                            fontFamily: 'var(--mono)', fontWeight: 600, fontSize: 12, color: valueColor,
+                          }}>
+                            {display}
+                            {delta !== null && delta !== 0 && (
+                              <span style={{
+                                position: 'absolute', left: '100%', top: '50%',
+                                transform: 'translateY(-50%)', marginLeft: 4, whiteSpace: 'nowrap',
+                                display: 'inline-flex', alignItems: 'center', gap: 2,
+                                fontSize: 10, fontWeight: 700, color: delta > 0 ? 'var(--green)' : 'var(--red)',
+                              }}>
+                                <svg width="8" height="8" viewBox="0 0 24 24" fill="currentColor">
+                                  {delta > 0
+                                    ? <path d="M12 4L20 18H4Z"/>
+                                    : <path d="M12 20L4 6H20Z"/>}
+                                </svg>
+                                {Math.abs(delta)}
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function ProgressionReportPage({ appUser, courses, stages, targets, branches, intake }) {
   const isMobile = useIsMobile();
   const isAdminOrManager = appUser?.role === 'admin' || appUser?.role === 'manager';
+  const { month: intakeMonth, year: intakeYear } = intake;
+  // Matches the exact format captureSnapshots() stores in snapshot.intake
+  // (lambda/index.mjs: `${year}-${intakeMonth}`, e.g. "2026-Oct") — this is what the
+  // GET /snapshots intake filter is compared against, not the "Oct 2026" display format.
+  const intakeParam = `${intakeYear}-${intakeMonth}`;
 
   const [reps, setReps] = useState([]);
   const [selectedEmail, setSelectedEmail] = useState(null);
-  // null = untouched (placeholder state), [] = "All Programs" explicitly, [...] = specific programs
+  // null = untouched (placeholder state), [] = Overall Progress (all assigned courses),
+  // [id] = exactly one specific course — this is a single-select; never more than one id.
   const [selectedCourseIds, setSelectedCourseIds] = useState(null);
   const [courseDropdownOpen, setCourseDropdownOpen] = useState(false);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [snapshots, setSnapshots] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const requestIdRef = useRef(0);
+  const chartRef = useRef(null);
 
   useEffect(() => {
     getUsers()
@@ -151,31 +446,25 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
     if (!filtersReady) { setSnapshots(null); return; }
     setLoading(true);
     const requestId = ++requestIdRef.current;
-    getSnapshots({ email: selectedEmail, startDate, endDate })
+    getSnapshots({ email: selectedEmail, startDate, endDate, intake: intakeParam })
       .then(res => {
         if (requestId !== requestIdRef.current) return; // superseded by a newer fetch
         setSnapshots(res || []);
       })
       .catch(() => { if (requestId === requestIdRef.current) setSnapshots([]); })
       .finally(() => { if (requestId === requestIdRef.current) setLoading(false); });
-  }, [filtersReady, selectedEmail, startDate, endDate]);
+  }, [filtersReady, selectedEmail, startDate, endDate, intakeParam]);
 
-  const toggleCourse = (courseId) => {
-    setSelectedCourseIds(prev => {
-      const current = prev || [];
-      return current.includes(courseId)
-        ? current.filter(id => id !== courseId)
-        : [...current, courseId];
-    });
-  };
+  // Single-select: picking a course always replaces whatever was selected before
+  // (a specific course or Overall Progress) — there is no "add to selection" case.
+  const selectCourse = (courseId) => setSelectedCourseIds([courseId]);
+  const selectOverallProgress = () => setSelectedCourseIds([]);
 
   const courseLabel = selectedCourseIds === null
     ? 'Select Program(s)…'
     : selectedCourseIds.length === 0
-      ? 'All Programs'
-      : selectedCourseIds.length === 1
-        ? ((courses || []).find(c => c.id === selectedCourseIds[0])?.name || '1 Program')
-        : `${selectedCourseIds.length} Programs selected`;
+      ? 'Overall Progress'
+      : ((courses || []).find(c => c.id === selectedCourseIds[0])?.name || '1 Program');
 
   const selectedRepName = selectedEmail
     ? (reps.find(r => r.email === selectedEmail)?.name || selectedEmail)
@@ -210,6 +499,175 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
     [snapshots]
   );
 
+  const chartStages = visibleStages.filter(s => !CHART_EXCLUDED_STAGES.includes(s.name));
+
+  // Computed once per course and reused by both the table and the chart(s) below —
+  // buildStageSeries() is the single source of truth for a course's per-date values.
+  const courseSeriesData = selectedCourseObjects.map(course => {
+    const targetValue = getCourseTarget(course.id);
+    const seriesByStage = Object.fromEntries(
+      visibleStages.map(s => [s.name, buildStageSeries(dates, snapshotsByDate, course.name, s.name, targetValue)])
+    );
+    return { course, seriesByStage };
+  });
+
+  // Selection is now strictly single-course OR Overall Progress (the [] sentinel) —
+  // manual multi-select no longer exists, so this is the only branch there is: exactly
+  // one specific course renders the plain single-course view; Overall Progress renders
+  // combined across every course the rep is assigned to.
+  const isSingleCourseSelection = selectedCourseIds !== null && selectedCourseIds.length === 1;
+
+  // Combined seriesByStage reuses combineStageSeriesWithDelta() (itself built on top of
+  // combineStageSeries(), the same summing logic the chart already used) — one call site
+  // for every stage, shared by both the combined table and the combined chart below.
+  const combinedSeriesByStage = !isSingleCourseSelection
+    ? Object.fromEntries(visibleStages.map(s => [s.name, combineStageSeriesWithDelta(dates, courseSeriesData, s.name)]))
+    : null;
+
+  const displaySeriesByStage = isSingleCourseSelection
+    ? courseSeriesData[0]?.seriesByStage
+    : combinedSeriesByStage;
+
+  const displayHeading = isSingleCourseSelection
+    ? (courseSeriesData[0]?.course.name || '')
+    : 'Overall Progress (All Programs)';
+
+  const selectedUserRecord = selectedEmail ? reps.find(r => r.email === selectedEmail) : null;
+  const selectedUserLocationName = selectedUserRecord?.branchId
+    ? ((branches || []).find(b => b.id === selectedUserRecord.branchId)?.name || null)
+    : null;
+
+  // Same gating as the on-screen table/chart (this only ever gets called once that
+  // content is already rendered), so no separate readiness check is needed here.
+  const handleExportPdf = async () => {
+    setExportingPdf(true);
+    try {
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const marginX = 40;
+      let y = 44;
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(18);
+      doc.text('Progression Report', marginX, y);
+      y += 26;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(11);
+      const coverLines = [
+        `User: ${selectedRepName || '-'}`,
+        `Location: ${selectedUserLocationName || '-'}`,
+        `Intake: ${intakeMonth} ${intakeYear}`,
+        `Program: ${displayHeading}`,
+        `Date Range: ${startDate} to ${endDate}`,
+      ];
+      coverLines.forEach(line => { doc.text(line, marginX, y); y += 16; });
+      y += 10;
+
+      // Same displaySeriesByStage already driving the on-screen table/chart — no
+      // independent recomputation of values or deltas for the PDF.
+      const head = [['Date', ...visibleStages.map(s => s.name)]];
+      const body = dates.map((date, i) => [
+        date,
+        ...visibleStages.map(s => {
+          const { value, delta } = displaySeriesByStage[s.name][i];
+          const valueText = value === null ? '-' : String(value);
+          const deltaText = (delta !== null && delta !== 0) ? ` (${delta > 0 ? '+' : ''}${delta})` : '';
+          return `${valueText}${deltaText}`;
+        }),
+      ]);
+
+      autoTable(doc, {
+        startY: y,
+        head,
+        body,
+        theme: 'grid',
+        styles: { fontSize: 7, cellPadding: 3, overflow: 'linebreak' },
+        headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
+        margin: { left: marginX, right: marginX },
+        // Default pageBreak: 'auto' already paginates rows across pages on its own —
+        // nothing to configure here, just don't override it into 'avoid'/truncation.
+        didParseCell: (data) => {
+          // Column 0 is "Date"; columns 1..N map 1:1 to visibleStages, same order as
+          // the on-screen table's header row.
+          if (data.column.index === 0) return;
+          const stage = visibleStages[data.column.index - 1];
+          if (!stage) return;
+
+          if (data.section === 'head') {
+            // Same stage.color/stageColorByName() source already driving the on-screen
+            // header backgrounds and chart line colors — white text on top, exactly
+            // matching the on-screen convention (color: '#fff' over the stage color).
+            const hex = stage.name === 'Target' ? '#166534' : stageColorByName(stage.name, stages);
+            data.cell.styles.fillColor = hexToRgb(hex);
+            data.cell.styles.textColor = 255;
+            return;
+          }
+
+          if (data.section === 'body') {
+            // didParseCell can only set one textColor for a cell's whole text — it can't
+            // partially color a string. Blank the auto-drawn text out here (the rect/
+            // border still draw normally) and do the actual two-color drawing ourselves
+            // in didDrawCell below, once the cell's real geometry (x/y/width) is final.
+            const cellText = String(data.cell.raw ?? '');
+            if (DELTA_PATTERN.test(cellText)) {
+              data.cell.text = [''];
+            }
+          }
+        },
+        didDrawCell: (data) => {
+          if (data.column.index === 0 || data.section !== 'body') return;
+          const cellText = String(data.cell.raw ?? '');
+          const match = cellText.match(DELTA_SPLIT_PATTERN);
+          if (!match) return; // no delta on this cell — default drawing already handled it
+
+          const mainText = match[1];
+          const deltaText = match[2]; // includes its own leading space, e.g. " (+2)"
+          const deltaValue = parseInt(match[3], 10);
+          const cell = data.cell;
+          const pos = cell.getTextPos();
+
+          // Main value: same default color the cell would have used anyway (this
+          // theme's body textColor), left exactly where autoTable would have put it.
+          doc.setFontSize(cell.styles.fontSize);
+          doc.setTextColor(PDF_BODY_TEXT_COLOR);
+          doc.autoTableText(mainText, pos.x, pos.y, { halign: cell.styles.halign, valign: cell.styles.valign });
+
+          // Delta: immediately after the main value on the same line/baseline, colored
+          // green for an increase or red for a decrease — matching the on-screen convention.
+          const mainWidth = doc.getTextWidth(mainText);
+          doc.setTextColor(...(deltaValue > 0 ? PDF_DELTA_UP_RGB : PDF_DELTA_DOWN_RGB));
+          doc.autoTableText(deltaText, pos.x + mainWidth, pos.y, { halign: 'left', valign: cell.styles.valign });
+          doc.setTextColor(PDF_BODY_TEXT_COLOR);
+        },
+      });
+
+      let afterTableY = (doc.lastAutoTable?.finalY || y) + 24;
+
+      if (chartRef.current) {
+        // Recharts has no built-in image-export API — html2canvas rasterizing the
+        // chart's own DOM node (SVG + the custom legend list beside it) is the
+        // standard approach for turning a live Recharts chart into a PDF-embeddable
+        // image, short of hand-rebuilding the plot as static jsPDF vector drawing.
+        const canvas = await html2canvas(chartRef.current, { scale: 2, backgroundColor: '#ffffff' });
+        const imgData = canvas.toDataURL('image/png');
+        const imgWidth = pageWidth - marginX * 2;
+        const imgHeight = (canvas.height / canvas.width) * imgWidth;
+        const pageHeight = doc.internal.pageSize.getHeight();
+        if (afterTableY + imgHeight > pageHeight - 30) {
+          doc.addPage();
+          afterTableY = 40;
+        }
+        doc.addImage(imgData, 'PNG', marginX, afterTableY, imgWidth, imgHeight);
+      }
+
+      const filename = `Progression_${sanitizeForFilename(selectedRepName)}_${sanitizeForFilename(displayHeading)}_${endDate}.pdf`;
+      doc.save(filename);
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   if (!isAdminOrManager) return null;
 
   return (
@@ -217,98 +675,122 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
       <div className="page-header">
         <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'flex-start' : 'center', justifyContent: 'space-between', gap: isMobile ? 8 : 0 }}>
           <div>
-            <div className="page-title">Progression Report</div>
-            <div className="page-subtitle">Track a rep&apos;s pipeline numbers over a date range</div>
+            <div className="page-title">Progression</div>
+            <div className="page-subtitle">Track a user&apos;s pipeline numbers over a date range</div>
           </div>
         </div>
       </div>
 
       <div className="page-body" style={{ padding: isMobile ? '16px' : '28px 32px' }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginBottom: 22 }}>
-          <select
-            value={selectedEmail || ''}
-            onChange={e => setSelectedEmail(e.target.value || null)}
-            style={filterControlStyle}
-          >
-            <option value="">Select a rep…</option>
-            {reps.map(r => (
-              <option key={r.email} value={r.email}>{r.name || r.email}</option>
-            ))}
-          </select>
-
-          <div style={{ position: 'relative' }}>
-            <button
-              type="button"
-              onClick={() => setCourseDropdownOpen(o => !o)}
-              style={{ ...filterControlStyle, display: 'flex', alignItems: 'center', gap: 8, minWidth: 200 }}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 10, marginBottom: 22 }}>
+          <div>
+            <label className="form-label">User</label>
+            <select
+              value={selectedEmail || ''}
+              onChange={e => setSelectedEmail(e.target.value || null)}
+              style={filterControlStyle}
             >
-              <span style={{ flex: 1, textAlign: 'left', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {courseLabel}
-              </span>
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                <path d="M6 9l6 6 6-6"/>
-              </svg>
-            </button>
-
-            {courseDropdownOpen && (
-              <>
-                <div onClick={() => setCourseDropdownOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 49 }} />
-                <div style={{
-                  position: 'absolute', top: '100%', left: 0, marginTop: 4,
-                  background: 'var(--surface)', border: '1px solid var(--border2)', borderRadius: 8,
-                  boxShadow: '0 4px 16px rgba(0,0,0,0.12)', padding: 12, minWidth: 260, maxHeight: 320,
-                  overflowY: 'auto', zIndex: 50,
-                }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--text)', marginBottom: 8 }}>
-                    <input
-                      type="checkbox"
-                      checked={selectedCourseIds !== null && selectedCourseIds.length === 0}
-                      onChange={() => setSelectedCourseIds([])}
-                    />
-                    All Programs
-                  </label>
-                  <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '0 0 8px' }} />
-                  {PILLAR_LIST.filter(pl => (coursesByPillar[pl] || []).length > 0).map(pillar => (
-                    <div key={pillar} style={{ marginBottom: 8 }}>
-                      <div style={{ fontSize: 11, fontWeight: 700, color: PILLAR_COLORS[pillar], textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: 4 }}>
-                        {pillar}
-                      </div>
-                      {coursesByPillar[pillar].map(c => (
-                        <label key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text2)', cursor: 'pointer', padding: '2px 0' }}>
-                          <input
-                            type="checkbox"
-                            checked={(selectedCourseIds || []).includes(c.id)}
-                            onChange={() => toggleCourse(c.id)}
-                          />
-                          {c.name}
-                        </label>
-                      ))}
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
+              <option value="">Select a user…</option>
+              {reps.map(r => (
+                <option key={r.email} value={r.email}>{r.name || r.email}</option>
+              ))}
+            </select>
           </div>
 
-          <input
-            type="date"
-            value={startDate}
-            onChange={e => setStartDate(e.target.value)}
-            style={filterControlStyle}
-          />
-          <span style={{ fontSize: 12, color: 'var(--text3)' }}>to</span>
-          <input
-            type="date"
-            value={endDate}
-            onChange={e => setEndDate(e.target.value)}
-            style={filterControlStyle}
-          />
+          <div>
+            <label className="form-label">Program</label>
+            <div style={{ position: 'relative' }}>
+              <button
+                type="button"
+                onClick={() => setCourseDropdownOpen(o => !o)}
+                style={{ ...filterControlStyle, display: 'flex', alignItems: 'center', gap: 8, minWidth: 200 }}
+              >
+                <span style={{ flex: 1, textAlign: 'left', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {courseLabel}
+                </span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                  <path d="M6 9l6 6 6-6"/>
+                </svg>
+              </button>
+
+              {courseDropdownOpen && (
+                <>
+                  <div onClick={() => setCourseDropdownOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 49 }} />
+                  <div style={{
+                    position: 'absolute', top: '100%', left: 0, marginTop: 4,
+                    background: 'var(--surface)', border: '1px solid var(--border2)', borderRadius: 8,
+                    boxShadow: '0 4px 16px rgba(0,0,0,0.12)', padding: 12, minWidth: 260, maxHeight: 480,
+                    overflowY: 'auto', zIndex: 50,
+                  }}>
+                    {/* Real radio inputs (shared name) — this is a single-select, not a
+                        multi-select, so native mutual exclusivity replaces the old
+                        manual-uncheck-everything-else checkbox logic entirely. */}
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--text)', marginBottom: 8 }}>
+                      <input
+                        type="radio"
+                        name="progression-program"
+                        checked={selectedCourseIds !== null && selectedCourseIds.length === 0}
+                        onChange={selectOverallProgress}
+                      />
+                      Overall Progress
+                    </label>
+                    <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '0 0 8px' }} />
+                    {PILLAR_LIST.filter(pl => (coursesByPillar[pl] || []).length > 0).map(pillar => (
+                      <div key={pillar} style={{ marginBottom: 8 }}>
+                        <div style={{ fontSize: 11, fontWeight: 700, color: PILLAR_COLORS[pillar], textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: 4 }}>
+                          {pillar}
+                        </div>
+                        {coursesByPillar[pillar].map(c => (
+                          <label key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text2)', cursor: 'pointer', padding: '2px 0' }}>
+                            <input
+                              type="radio"
+                              name="progression-program"
+                              checked={selectedCourseIds !== null && selectedCourseIds.length === 1 && selectedCourseIds[0] === c.id}
+                              onChange={() => selectCourse(c.id)}
+                            />
+                            {c.name}
+                          </label>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <label className="form-label">Start Date</label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={e => setStartDate(e.target.value)}
+              style={filterControlStyle}
+            />
+          </div>
+
+          <div>
+            {/* Invisible label keeps "to" aligned with the date inputs beside it rather
+                than the labels above them, without hardcoding a pixel offset. */}
+            <label className="form-label" style={{ visibility: 'hidden' }}>&nbsp;</label>
+            <span style={{ display: 'inline-block', fontSize: 12, color: 'var(--text3)', padding: '5px 0' }}>to</span>
+          </div>
+
+          <div>
+            <label className="form-label">End Date</label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={e => setEndDate(e.target.value)}
+              style={filterControlStyle}
+            />
+          </div>
         </div>
 
         {!filtersReady ? (
           <div className="empty-state">
             <div className="empty-state-text">
-              Select a rep, at least one program, and a date range to view their progression.
+              Select a user, a program, and a date range to view their progression.
             </div>
           </div>
         ) : loading ? (
@@ -325,85 +807,38 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
           </div>
         ) : (
           <div>
-            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text2)', marginBottom: 14 }}>
-              {selectedRepName} · {startDate} to {endDate}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text2)' }}>
+                {selectedRepName} · {intakeMonth} {intakeYear} intake · {startDate} to {endDate}
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleExportPdf}
+                disabled={exportingPdf}
+                style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+                  strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="7 10 12 15 17 10"/>
+                  <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                {exportingPdf ? 'Exporting…' : 'Export PDF'}
+              </button>
             </div>
-            {selectedCourseObjects.map(course => {
-              const targetValue = getCourseTarget(course.id);
-              const seriesByStage = Object.fromEntries(
-                visibleStages.map(s => [s.name, buildStageSeries(dates, snapshotsByDate, course.name, s.name, targetValue)])
-              );
-              return (
-                <div className="card" key={course.id} style={{ marginBottom: 16 }}>
-                  <div className="card-header"><span className="card-title">{course.name}</span></div>
-                  <div className="card-body" style={{ padding: 0 }}>
-                    <div className="entry-table-wrap" style={{ border: 'none', borderRadius: 0, boxShadow: 'none', maxHeight: 'none' }}>
-                      <table className="entry-table">
-                        <thead>
-                          <tr>
-                            <th>Date</th>
-                            {visibleStages.map(s => (
-                              <th key={s.name} style={{ background: s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages), color: '#fff' }}>
-                                {formatStageName(s.name)}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {dates.map((date, i) => (
-                            <tr key={date}>
-                              <td>{date}</td>
-                              {visibleStages.map(s => {
-                                const { value, delta } = seriesByStage[s.name][i];
-                                const display = value === null ? '-' : value;
-                                const valueColor = s.name === 'Variance'
-                                  ? (value === null ? 'var(--text3)'
-                                    : value < 0 ? 'var(--red)'
-                                    : value > 5 ? 'var(--amber)'
-                                    : 'var(--green)')
-                                  : 'var(--text)';
-                                return (
-                                  <td key={s.name}>
-                                    {/* Outer flex centers the number span itself; the number span's own box
-                                        (minWidth, textAlign) never changes size based on delta presence, since
-                                        the delta badge is positioned absolutely — taken out of flow entirely —
-                                        so it can never push the number left/right. */}
-                                    <div style={{ display: 'flex', justifyContent: 'center' }}>
-                                      <span style={{
-                                        position: 'relative', display: 'inline-block',
-                                        minWidth: 20, textAlign: 'center',
-                                        fontFamily: 'var(--mono)', fontWeight: 600, fontSize: 12, color: valueColor,
-                                      }}>
-                                        {display}
-                                        {delta !== null && delta !== 0 && (
-                                          <span style={{
-                                            position: 'absolute', left: '100%', top: '50%',
-                                            transform: 'translateY(-50%)', marginLeft: 4, whiteSpace: 'nowrap',
-                                            display: 'inline-flex', alignItems: 'center', gap: 2,
-                                            fontSize: 10, fontWeight: 700, color: delta > 0 ? 'var(--green)' : 'var(--red)',
-                                          }}>
-                                            <svg width="8" height="8" viewBox="0 0 24 24" fill="currentColor">
-                                              {delta > 0
-                                                ? <path d="M12 4L20 18H4Z"/>
-                                                : <path d="M12 20L4 6H20Z"/>}
-                                            </svg>
-                                            {Math.abs(delta)}
-                                          </span>
-                                        )}
-                                      </span>
-                                    </div>
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+            {renderProgressionTable(displayHeading, dates, visibleStages, stages, displaySeriesByStage)}
+
+            <ProgressionChart
+              title={`${displayHeading} — Trend`}
+              data={toChartData(dates, Object.fromEntries(
+                chartStages.map(s => [s.name, displaySeriesByStage[s.name].map(p => p.value)])
+              ))}
+              chartStages={chartStages}
+              stages={stages}
+              containerRef={chartRef}
+            />
           </div>
         )}
       </div>
