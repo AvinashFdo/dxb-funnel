@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
-import { PILLAR_LIST, PILLAR_COLORS } from '../constants';
+import { useState, useEffect, useRef, useMemo } from 'react';
+import { PILLAR_LIST, PILLAR_COLORS, stageColorByName } from '../constants';
 import { getUsers, getSnapshots } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
@@ -16,7 +16,108 @@ const filterControlStyle = {
   minWidth: 160,
 };
 
-export default function ProgressionReportPage({ appUser, courses }) {
+// Duplicated per-file, matching the existing convention in EntryPage.jsx/DashboardPage.jsx/TeamPage.jsx
+// (see CLAUDE.md's note on calcForecast/calcVariance being intentionally duplicated per consumer).
+function calcForecast(courseData) {
+  const enrolled    = courseData?.['Enrolled'] || 0;
+  const appReceived = courseData?.['Application Received'] || 0;
+  const appSent     = courseData?.['Application Sent'] || 0;
+  const hotProspect = courseData?.['Hot Prospect'] || 0;
+  const approved    = courseData?.['Approved'] || 0;
+  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect) + (0.98 * approved));
+}
+
+function calcVariance(courseData) {
+  const inquiry = courseData?.['Inquiry'] || 0;
+  if (inquiry === 0) return null;
+  const leadC       = courseData?.['Lead (Contacted)'] || 0;
+  const leadCo      = courseData?.['Lead Connected'] || 0;
+  const prospect    = courseData?.['Prospect'] || 0;
+  const hotProspect = courseData?.['Hot Prospect'] || 0;
+  const appSent     = courseData?.['Application Sent'] || 0;
+  const appReceived = courseData?.['Application Received'] || 0;
+  const approved    = courseData?.['Approved'] || 0;
+  const enrolled    = courseData?.['Enrolled'] || 0;
+  const removed     = courseData?.['Removed'] || 0;
+  const sumStages   = leadC + leadCo + prospect + hotProspect + appSent + appReceived + approved + enrolled + removed;
+  return inquiry - sumStages;
+}
+
+function formatStageName(name) {
+  if (name.length <= 10) return name;
+  const words = name.split(' ');
+  if (words.length === 1) return name;
+  const mid = Math.ceil(words.length / 2);
+  return (
+    <>
+      {words.slice(0, mid).join(' ')}
+      <br/>
+      {words.slice(mid).join(' ')}
+    </>
+  );
+}
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+// Parses "YYYY-MM-DD" into its raw numeric parts via string split — never handed to
+// the Date constructor as a bare string, since a date-only string with an appended
+// time-of-day (e.g. "T00:00:00") is parsed as LOCAL midnight, not UTC. Converting that
+// back with toISOString() re-expresses it in UTC, which shifts the date backward by one
+// day for any timezone ahead of UTC (e.g. Dubai, UTC+4) — the exact off-by-one this fixes.
+function parseISODate(str) {
+  const [y, m, d] = str.split('-').map(Number);
+  return { y, m, d };
+}
+
+function formatUTCDate(ms) {
+  const d = new Date(ms);
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function dateRange(start, end) {
+  if (!start || !end) return [];
+  const s = parseISODate(start);
+  const e = parseISODate(end);
+  const startMs = Date.UTC(s.y, s.m - 1, s.d);
+  const endMs   = Date.UTC(e.y, e.m - 1, e.d);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) return [];
+  const dates = [];
+  for (let ms = startMs; ms <= endMs; ms += MS_PER_DAY) {
+    dates.push(formatUTCDate(ms));
+  }
+  return dates;
+}
+
+// Builds one stage's value/delta across every date in range. Target is a constant
+// (courses have no historical/dated target — only the current funnel-targets value),
+// so it never participates in delta comparisons. For every other column, a date with
+// no snapshot, or a snapshot where this course was never touched, is treated as a true
+// gap: delta lookback skips straight past it to the last date that had a real value.
+function buildStageSeries(dates, snapshotsByDate, courseName, stageName, targetValue) {
+  if (stageName === 'Target') {
+    return dates.map(date => ({ date, value: targetValue, delta: null }));
+  }
+  let lastActual = null;
+  return dates.map(date => {
+    const snapshot = snapshotsByDate.get(date);
+    const courseData = snapshot?.payload?.[courseName];
+    let value = null;
+    if (courseData !== undefined) {
+      if (stageName === 'Forecast') value = calcForecast(courseData);
+      else if (stageName === 'Variance') value = calcVariance(courseData); // may itself be null
+      else value = Object.prototype.hasOwnProperty.call(courseData, stageName) ? courseData[stageName] : null;
+    }
+    let delta = null;
+    if (value !== null && lastActual !== null) delta = value - lastActual;
+    if (value !== null) lastActual = value;
+    return { date, value, delta };
+  });
+}
+
+export default function ProgressionReportPage({ appUser, courses, stages, targets }) {
   const isMobile = useIsMobile();
   const isAdminOrManager = appUser?.role === 'admin' || appUser?.role === 'manager';
 
@@ -79,6 +180,35 @@ export default function ProgressionReportPage({ appUser, courses }) {
   const selectedRepName = selectedEmail
     ? (reps.find(r => r.email === selectedEmail)?.name || selectedEmail)
     : null;
+
+  // "All Locations" sum convention (excludes legacy no-branchId rows) — same as
+  // EntryPage.jsx's getCourseTarget / TeamPage.jsx's getCourseTargetValue with no location filter.
+  const getCourseTarget = (courseId) =>
+    (targets || [])
+      .filter(t => t.courseId === courseId && t.branchId != null)
+      .reduce((sum, t) => sum + (t.target || 0), 0);
+
+  const visibleStages = [...(stages || [])]
+    .filter(s => s.active !== false)
+    .sort((a, b) => a.order - b.order);
+
+  const selectedCourseObjects = (() => {
+    if (selectedCourseIds === null) return [];
+    const active = (courses || []).filter(c => c.active !== false);
+    const list = selectedCourseIds.length === 0
+      ? active
+      : active.filter(c => selectedCourseIds.includes(c.id));
+    return [...list].sort((a, b) => {
+      const pillarDiff = PILLAR_LIST.indexOf(a.pillar) - PILLAR_LIST.indexOf(b.pillar);
+      return pillarDiff !== 0 ? pillarDiff : a.order - b.order;
+    });
+  })();
+
+  const dates = dateRange(startDate, endDate);
+  const snapshotsByDate = useMemo(
+    () => new Map((snapshots || []).map(s => [s.date, s])),
+    [snapshots]
+  );
 
   if (!isAdminOrManager) return null;
 
@@ -187,9 +317,93 @@ export default function ProgressionReportPage({ appUser, courses }) {
               <span className="spin">⟳</span> Loading progression data…
             </div>
           </div>
+        ) : selectedCourseObjects.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-state-text">
+              No programs match the current selection.
+            </div>
+          </div>
         ) : (
-          <div style={{ fontSize: 13, color: 'var(--text2)' }}>
-            Loaded {snapshots?.length || 0} snapshots for {selectedRepName} from {startDate} to {endDate}
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text2)', marginBottom: 14 }}>
+              {selectedRepName} · {startDate} to {endDate}
+            </div>
+            {selectedCourseObjects.map(course => {
+              const targetValue = getCourseTarget(course.id);
+              const seriesByStage = Object.fromEntries(
+                visibleStages.map(s => [s.name, buildStageSeries(dates, snapshotsByDate, course.name, s.name, targetValue)])
+              );
+              return (
+                <div className="card" key={course.id} style={{ marginBottom: 16 }}>
+                  <div className="card-header"><span className="card-title">{course.name}</span></div>
+                  <div className="card-body" style={{ padding: 0 }}>
+                    <div className="entry-table-wrap" style={{ border: 'none', borderRadius: 0, boxShadow: 'none', maxHeight: 'none' }}>
+                      <table className="entry-table">
+                        <thead>
+                          <tr>
+                            <th>Date</th>
+                            {visibleStages.map(s => (
+                              <th key={s.name} style={{ background: s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages), color: '#fff' }}>
+                                {formatStageName(s.name)}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {dates.map((date, i) => (
+                            <tr key={date}>
+                              <td>{date}</td>
+                              {visibleStages.map(s => {
+                                const { value, delta } = seriesByStage[s.name][i];
+                                const display = value === null ? '-' : value;
+                                const valueColor = s.name === 'Variance'
+                                  ? (value === null ? 'var(--text3)'
+                                    : value < 0 ? 'var(--red)'
+                                    : value > 5 ? 'var(--amber)'
+                                    : 'var(--green)')
+                                  : 'var(--text)';
+                                return (
+                                  <td key={s.name}>
+                                    {/* Outer flex centers the number span itself; the number span's own box
+                                        (minWidth, textAlign) never changes size based on delta presence, since
+                                        the delta badge is positioned absolutely — taken out of flow entirely —
+                                        so it can never push the number left/right. */}
+                                    <div style={{ display: 'flex', justifyContent: 'center' }}>
+                                      <span style={{
+                                        position: 'relative', display: 'inline-block',
+                                        minWidth: 20, textAlign: 'center',
+                                        fontFamily: 'var(--mono)', fontWeight: 600, fontSize: 12, color: valueColor,
+                                      }}>
+                                        {display}
+                                        {delta !== null && delta !== 0 && (
+                                          <span style={{
+                                            position: 'absolute', left: '100%', top: '50%',
+                                            transform: 'translateY(-50%)', marginLeft: 4, whiteSpace: 'nowrap',
+                                            display: 'inline-flex', alignItems: 'center', gap: 2,
+                                            fontSize: 10, fontWeight: 700, color: delta > 0 ? 'var(--green)' : 'var(--red)',
+                                          }}>
+                                            <svg width="8" height="8" viewBox="0 0 24 24" fill="currentColor">
+                                              {delta > 0
+                                                ? <path d="M12 4L20 18H4Z"/>
+                                                : <path d="M12 20L4 6H20Z"/>}
+                                            </svg>
+                                            {Math.abs(delta)}
+                                          </span>
+                                        )}
+                                      </span>
+                                    </div>
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

@@ -232,7 +232,7 @@ function App() {
     switch (currentPage) {
       case 'dashboard': return <DashboardPage appUser={effectiveUser} intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} />;
       case 'team':      return <TeamPage      intake={intake} stages={stages} courses={courses} targets={targets} branches={branches} refreshTargets={() => fetchTargets(year, month)} teamSelectedCourseId={teamSelectedCourseId} onTeamCourseFilter={setTeamSelectedCourseId} teamSelectedEmail={teamSelectedEmail} onTeamMemberFilter={(email) => { setTeamSelectedEmail(email); setTeamSelectedCourseId(null); setTeamSelectedPillar(null); setTeamSelectedLocation(null); }} teamSelectedPillar={teamSelectedPillar} onTeamPillarFilter={setTeamSelectedPillar} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
-      case 'progression': return <ProgressionReportPage appUser={appUser} courses={courses} />;
+      case 'progression': return <ProgressionReportPage appUser={appUser} courses={courses} stages={stages} targets={targets} />;
       case 'admin':
         return (appUser.role === 'admin' || appUser.role === 'manager')
           ? <AdminPage appUser={appUser} courses={courses} />
