@@ -718,7 +718,9 @@ async function captureSnapshots() {
   const todayStr = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
 
   const usersRes = await ddb.send(new ScanCommand({ TableName: USERS_TABLE }));
-  const users = (usersRes.Items || []).filter(u => u.role === 'user' && !u.disabled);
+  // Any active user of any role is eligible — the real filter is "has entry data for
+  // this intake" (checked per-user below via the dxb-funnel read), not "is a BD rep".
+  const users = (usersRes.Items || []).filter(u => !u.disabled);
 
   let captured = 0;
   for (const user of users) {

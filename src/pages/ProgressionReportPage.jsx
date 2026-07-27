@@ -419,6 +419,16 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
   // [id] = exactly one specific course — this is a single-select; never more than one id.
   const [selectedCourseIds, setSelectedCourseIds] = useState(null);
   const [courseDropdownOpen, setCourseDropdownOpen] = useState(false);
+  // Computed when the dropdown opens (button's real screen position) — the popover
+  // renders position:fixed using this rather than position:absolute anchored to the
+  // button, since .main-content (index.css) has overflow-y:auto with no bounded height
+  // of its own, so an absolutely-positioned descendant that grows past its shrink-to-fit
+  // content box gets silently clipped there regardless of the popover's own maxHeight.
+  // Verified directly in an isolated test harness: the popover's own maxHeight/overflowY
+  // were already working correctly (content sized to 380px, well under maxHeight:480) —
+  // the ancestor was cutting it off before that ever became the limiting factor.
+  // position:fixed escapes that ancestor's clipping/scroll context entirely.
+  const [popoverPos, setPopoverPos] = useState(null);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [snapshots, setSnapshots] = useState(null);
@@ -426,19 +436,52 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
   const [exportingPdf, setExportingPdf] = useState(false);
   const requestIdRef = useRef(0);
   const chartRef = useRef(null);
+  const courseButtonRef = useRef(null);
 
   useEffect(() => {
+    // Any active user of any role — matches captureSnapshots()' filter (the real
+    // gate is "has entry data for this intake", not "is a BD rep role").
     getUsers()
-      .then(res => setReps((res || []).filter(u => u.role === 'user')))
+      .then(res => setReps((res || []).filter(u => !u.disabled)))
       .catch(() => setReps([]));
   }, []);
+
+  const selectedUserRecord = selectedEmail ? reps.find(r => r.email === selectedEmail) : null;
+  // Always the selected person's OWN assigned courses — this page shows one specific
+  // person's individual pipeline history, not the current viewer's own entry access, so
+  // there is no "admin/manager sees everything" branch here (unlike EntryPage.jsx's own
+  // isAdminOrManager ? null : courses scoping, which governs the CURRENT VIEWER's entry
+  // grid permissions, not whose data is being looked at). This matches "My User View":
+  // an admin/manager is scoped to just their own assigned courses when acting as a rep,
+  // and the selected person here is always treated that way, regardless of their role.
+  // Memoized so the reset-on-stale-selection effect below gets a referentially stable
+  // array across renders instead of a fresh literal every time.
+  const selectedUserCourseIds = useMemo(
+    () => selectedUserRecord?.courses || [],
+    [selectedUserRecord]
+  );
 
   const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
     acc[pillar] = (courses || [])
       .filter(c => c.pillar === pillar && c.active !== false)
+      .filter(c => selectedUserCourseIds.includes(c.id))
       .sort((a, b) => a.order - b.order);
     return acc;
   }, {});
+
+  // If the selected user changes (or is cleared) and the previously-picked specific
+  // course isn't in their list anymore, drop back to the untouched placeholder state
+  // rather than silently keeping a stale selection that no longer applies to them.
+  // "Overall Progress" ([] sentinel) isn't tied to any one course id, so it never goes
+  // stale this way — it just recomputes against whichever courses the new user has.
+  useEffect(() => {
+    if (
+      selectedCourseIds && selectedCourseIds.length === 1 &&
+      !selectedUserCourseIds.includes(selectedCourseIds[0])
+    ) {
+      setSelectedCourseIds(null);
+    }
+  }, [selectedEmail, selectedUserCourseIds, selectedCourseIds]);
 
   const filtersReady = !!selectedEmail && selectedCourseIds !== null && !!startDate && !!endDate;
 
@@ -460,6 +503,18 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
   const selectCourse = (courseId) => setSelectedCourseIds([courseId]);
   const selectOverallProgress = () => setSelectedCourseIds([]);
 
+  const toggleCourseDropdown = () => {
+    if (!selectedEmail) return; // can't pick a program before picking a user
+    setCourseDropdownOpen(open => {
+      const next = !open;
+      if (next && courseButtonRef.current) {
+        const rect = courseButtonRef.current.getBoundingClientRect();
+        setPopoverPos({ top: rect.bottom + 4, left: rect.left });
+      }
+      return next;
+    });
+  };
+
   const courseLabel = selectedCourseIds === null
     ? 'Select Program(s)…'
     : selectedCourseIds.length === 0
@@ -467,7 +522,7 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
       : ((courses || []).find(c => c.id === selectedCourseIds[0])?.name || '1 Program');
 
   const selectedRepName = selectedEmail
-    ? (reps.find(r => r.email === selectedEmail)?.name || selectedEmail)
+    ? (selectedUserRecord?.name || selectedEmail)
     : null;
 
   // "All Locations" sum convention (excludes legacy no-branchId rows) — same as
@@ -483,7 +538,11 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
 
   const selectedCourseObjects = (() => {
     if (selectedCourseIds === null) return [];
-    const active = (courses || []).filter(c => c.active !== false);
+    // "Overall Progress" sums across every course the selected user is assigned to
+    // (per CLAUDE.md) — same selectedUserCourseIds scoping as the dropdown itself, not
+    // every active course in the whole app.
+    const active = (courses || []).filter(c => c.active !== false)
+      .filter(c => selectedUserCourseIds.includes(c.id));
     const list = selectedCourseIds.length === 0
       ? active
       : active.filter(c => selectedCourseIds.includes(c.id));
@@ -532,7 +591,6 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
     ? (courseSeriesData[0]?.course.name || '')
     : 'Overall Progress (All Programs)';
 
-  const selectedUserRecord = selectedEmail ? reps.find(r => r.email === selectedEmail) : null;
   const selectedUserLocationName = selectedUserRecord?.branchId
     ? ((branches || []).find(b => b.id === selectedUserRecord.branchId)?.name || null)
     : null;
@@ -701,23 +759,36 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
             <label className="form-label">Program</label>
             <div style={{ position: 'relative' }}>
               <button
+                ref={courseButtonRef}
                 type="button"
-                onClick={() => setCourseDropdownOpen(o => !o)}
-                style={{ ...filterControlStyle, display: 'flex', alignItems: 'center', gap: 8, minWidth: 200 }}
+                onClick={toggleCourseDropdown}
+                disabled={!selectedEmail}
+                style={{
+                  ...filterControlStyle, display: 'flex', alignItems: 'center', gap: 8, minWidth: 200,
+                  opacity: selectedEmail ? 1 : 0.5,
+                  cursor: selectedEmail ? 'pointer' : 'not-allowed',
+                }}
               >
                 <span style={{ flex: 1, textAlign: 'left', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {courseLabel}
+                  {selectedEmail ? courseLabel : 'Select a user first'}
                 </span>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
                   <path d="M6 9l6 6 6-6"/>
                 </svg>
               </button>
 
-              {courseDropdownOpen && (
+              {courseDropdownOpen && selectedEmail && popoverPos && (
                 <>
                   <div onClick={() => setCourseDropdownOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 49 }} />
+                  {/* position:fixed (viewport-relative), computed from the button's real
+                      on-screen position above — NOT position:absolute anchored to the
+                      button, since .main-content's overflow-y:auto has no bounded height
+                      of its own and silently clips an absolutely-positioned descendant
+                      that grows past its shrink-to-fit content box, regardless of this
+                      element's own maxHeight. See popoverPos state comment for how this
+                      was confirmed. */}
                   <div style={{
-                    position: 'absolute', top: '100%', left: 0, marginTop: 4,
+                    position: 'fixed', top: popoverPos.top, left: popoverPos.left,
                     background: 'var(--surface)', border: '1px solid var(--border2)', borderRadius: 8,
                     boxShadow: '0 4px 16px rgba(0,0,0,0.12)', padding: 12, minWidth: 260, maxHeight: 480,
                     overflowY: 'auto', zIndex: 50,
