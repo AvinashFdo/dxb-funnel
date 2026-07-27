@@ -18,7 +18,123 @@ function avatarColor(name) {
   return AVATAR_PALETTE[h % AVATAR_PALETTE.length];
 }
 
-const EMPTY_FORM = { name: '', emailPrefix: '', role: 'user', courses: [], branchId: null };
+const EMPTY_FORM = { name: '', emailPrefix: '', role: 'user', branchIds: [], coursesByBranch: {} };
+
+// Point 4 decision: unchecking a location discards its already-selected courses from coursesByBranch.
+// Flip to `false` to preserve them instead (kept in the object, unused, in case the location gets re-checked later).
+const DISCARD_COURSES_ON_LOCATION_UNCHECK = true;
+
+// Toggles a location's membership in a form's branchIds array (used by both the add and edit forms).
+function toggleFormLocation(setForm, branchId, checked) {
+  setForm(f => {
+    const branchIds = checked
+      ? [...new Set([...(f.branchIds || []), branchId])]
+      : (f.branchIds || []).filter(id => id !== branchId);
+    const coursesByBranch = { ...(f.coursesByBranch || {}) };
+    if (!checked && DISCARD_COURSES_ON_LOCATION_UNCHECK) delete coursesByBranch[branchId];
+    return { ...f, branchIds, coursesByBranch };
+  });
+}
+
+// Replaces one location's course list in a form's coursesByBranch object, leaving every other location untouched.
+function setFormLocationCourses(setForm, branchId, courseIds) {
+  setForm(f => ({
+    ...f,
+    coursesByBranch: { ...(f.coursesByBranch || {}), [branchId]: courseIds },
+  }));
+}
+
+// Grouped-by-pillar course checklist for a single location — shared by the add form and the edit form,
+// and rendered once per checked location in each.
+function LocationCourseSection({ locationName, courseIds, onChange, availableCourseIds, loading, coursesByPillar }) {
+  const selected = courseIds || [];
+
+  if (loading) {
+    return (
+      <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 8 }}>
+        <span className="spin">⟳</span> Loading…
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {selected.some(id => !availableCourseIds.has(id)) && (
+        <div style={{ fontSize: 11, color: 'var(--amber)', marginTop: 8 }}>
+          Some selected programs aren&apos;t offered in this location — review below.
+        </div>
+      )}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
+        {PILLAR_LIST.map(pillar => {
+          const availablePillarCourses = (coursesByPillar[pillar] || [])
+            .filter(c => availableCourseIds.has(c.id));
+          const pillarCourses = (coursesByPillar[pillar] || []).filter(c =>
+            availableCourseIds.has(c.id) || selected.includes(c.id)
+          );
+          if (pillarCourses.length === 0) return null;
+          const allSelected = pillarCourses.length > 0 &&
+            pillarCourses.every(c => selected.includes(c.id));
+          const someSelected = pillarCourses.some(c => selected.includes(c.id));
+          return (
+            <div key={pillar} style={{
+              border: '1px solid var(--border)',
+              borderRadius: 8,
+              padding: '10px 12px',
+              background: 'var(--surface2)',
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', flex: 1 }}>
+                  <input
+                    type="checkbox"
+                    checked={allSelected}
+                    ref={el => { if (el) el.indeterminate = someSelected && !allSelected; }}
+                    onChange={e => onChange(
+                      e.target.checked
+                        ? [...new Set([...selected, ...availablePillarCourses.map(c => c.id)])]
+                        : selected.filter(id => !pillarCourses.some(c => c.id === id))
+                    )}
+                  />
+                  <span style={{ fontSize: 11, fontWeight: 700, color: PILLAR_COLORS[pillar], textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                    {pillar}
+                  </span>
+                </label>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px' }}>
+                {pillarCourses.map(course => {
+                  const checked = selected.includes(course.id);
+                  const isMismatch = checked && !availableCourseIds.has(course.id);
+                  return (
+                    <label key={course.id} style={{
+                      display: 'flex', alignItems: 'center', gap: 4, fontSize: 12,
+                      color: isMismatch ? 'var(--amber)' : 'var(--text2)',
+                      cursor: 'pointer', whiteSpace: 'nowrap',
+                    }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={e => onChange(
+                          e.target.checked
+                            ? [...selected, course.id]
+                            : selected.filter(id => id !== course.id)
+                        )}
+                      />
+                      {course.name}
+                      {isMismatch && (
+                        <span style={{ fontSize: 10, color: 'var(--amber)' }}>
+                          (Not offered in {locationName})
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
 
 export default function AdminPage({ appUser, courses }) {
   const isMobile = useIsMobile();
@@ -43,9 +159,9 @@ export default function AdminPage({ appUser, courses }) {
   const [courseBranches, setCourseBranches] = useState([]);
   const [courseBranchesLoading, setCourseBranchesLoading] = useState(false);
   const [savingCourseIds, setSavingCourseIds] = useState(new Set());
-  const [addFormCourseBranches, setAddFormCourseBranches] = useState([]);
+  const [addFormCourseBranchesByLocation, setAddFormCourseBranchesByLocation] = useState({});
   const [addFormCourseBranchesLoading, setAddFormCourseBranchesLoading] = useState(false);
-  const [editFormCourseBranches, setEditFormCourseBranches] = useState([]);
+  const [editFormCourseBranchesByLocation, setEditFormCourseBranchesByLocation] = useState({});
   const [editFormCourseBranchesLoading, setEditFormCourseBranchesLoading] = useState(false);
 
   const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
@@ -61,15 +177,9 @@ export default function AdminPage({ appUser, courses }) {
 
   const selectedBranchId = availabilityBranchId || activeBranches[0]?.id || null;
 
-  const addAvailableCourseIds = new Set(
-    addFormCourseBranches.filter(cb => cb.active === true).map(cb => cb.courseId)
+  const availableCourseIdsForLocation = (map, branchId) => new Set(
+    (map[branchId] || []).filter(cb => cb.active === true).map(cb => cb.courseId)
   );
-  const addLocationName = branches.find(b => b.id === addForm.branchId)?.name || 'this location';
-
-  const editAvailableCourseIds = new Set(
-    editFormCourseBranches.filter(cb => cb.active === true).map(cb => cb.courseId)
-  );
-  const editLocationName = branches.find(b => b.id === editForm.branchId)?.name || 'this location';
 
   const flash = (type, text) => {
     setMsg({ type, text });
@@ -129,22 +239,24 @@ export default function AdminPage({ appUser, courses }) {
   }, [selectedBranchId]);
 
   useEffect(() => {
-    if (!addForm.branchId) { setAddFormCourseBranches([]); return; }
+    const ids = addForm.branchIds || [];
+    if (ids.length === 0) { setAddFormCourseBranchesByLocation({}); return; }
     setAddFormCourseBranchesLoading(true);
-    getCourseBranches({ branchId: addForm.branchId })
-      .then(setAddFormCourseBranches)
+    Promise.all(ids.map(branchId => getCourseBranches({ branchId }).then(res => [branchId, res])))
+      .then(entries => setAddFormCourseBranchesByLocation(Object.fromEntries(entries)))
       .catch(() => flash('error', 'Failed to load program availability'))
       .finally(() => setAddFormCourseBranchesLoading(false));
-  }, [addForm.branchId]);
+  }, [addForm.branchIds]);
 
   useEffect(() => {
-    if (!editForm.branchId) { setEditFormCourseBranches([]); return; }
+    const ids = editForm.branchIds || [];
+    if (ids.length === 0) { setEditFormCourseBranchesByLocation({}); return; }
     setEditFormCourseBranchesLoading(true);
-    getCourseBranches({ branchId: editForm.branchId })
-      .then(setEditFormCourseBranches)
+    Promise.all(ids.map(branchId => getCourseBranches({ branchId }).then(res => [branchId, res])))
+      .then(entries => setEditFormCourseBranchesByLocation(Object.fromEntries(entries)))
       .catch(() => flash('error', 'Failed to load program availability'))
       .finally(() => setEditFormCourseBranchesLoading(false));
-  }, [editForm.branchId]);
+  }, [editForm.branchIds]);
 
   const handleRemindersToggle = async (enabled) => {
     setRemindersEnabled(enabled);
@@ -170,14 +282,13 @@ export default function AdminPage({ appUser, courses }) {
 
   // ── Add user ────────────────────────────────────────────────────────────────
   const handleAdd = async () => {
-    const { name, emailPrefix, role, courses: selectedCourses, branchId } = addForm;
+    const { name, emailPrefix, role, branchIds, coursesByBranch } = addForm;
     if (!name.trim() || !emailPrefix.trim()) return flash('error', 'Name and email are required');
-    if (role !== 'admin' && selectedCourses.length === 0) return flash('error', 'Select at least one program');
-    if (!branchId) return flash('error', 'Please select a location.');
+    if (!branchIds || branchIds.length === 0) return flash('error', 'Please select a location.');
     const email = `${emailPrefix.trim().toLowerCase()}@nexteducationgroup.com`;
     if (users.find(u => u.email === email)) return flash('error', 'User already exists');
     try {
-      await addUser({ name: name.trim(), email, role, courses: selectedCourses, disabled: false, branchId });
+      await addUser({ name: name.trim(), email, role, branchIds, coursesByBranch, disabled: false });
       flash('success', `${name} added`);
       setAddForm(EMPTY_FORM);
       setShowAdd(false);
@@ -192,14 +303,14 @@ export default function AdminPage({ appUser, courses }) {
       emailPrefix: u.email.replace('@nexteducationgroup.com', ''),
       name: u.name,
       role: u.role,
-      courses: u.courses || [],
+      coursesByBranch: u.coursesByBranch || {},
       disabled: !!u.disabled,
-      branchId: u.branchId || null,
+      branchIds: u.branchIds || [],
     });
   };
 
   const handleUpdate = async () => {
-    if (!editForm.branchId) return flash('error', 'Please select a location.');
+    if (!editForm.branchIds || editForm.branchIds.length === 0) return flash('error', 'Please select a location.');
     try {
       const { emailPrefix, ...rest } = editForm;
       const newEmail = (emailPrefix || '').trim().toLowerCase() + '@nexteducationgroup.com';
@@ -472,12 +583,16 @@ export default function AdminPage({ appUser, courses }) {
           {users.map(u => {
             const isMe      = u.email === appUser?.email;
             const isEditing = editEmail === u.email;
-            const courseCount = u.courses?.length || 0;
+            const allCourseIds = [...new Set(Object.values(u.coursesByBranch || {}).flat())];
+            const courseCount = allCourseIds.length;
             const pillarCount = [...new Set(
-              (u.courses || [])
+              allCourseIds
                 .map(id => (courses || []).find(c => c.id === id)?.pillar)
                 .filter(Boolean)
             )].length;
+            const userBranches = (u.branchIds || [])
+              .map(id => branches.find(b => b.id === id))
+              .filter(Boolean);
 
             return (
               <div key={u.email} className="user-card" style={{ opacity: u.disabled ? 0.6 : 1, flexWrap: isMobile ? 'wrap' : 'nowrap' }}>
@@ -538,122 +653,48 @@ export default function AdminPage({ appUser, courses }) {
                         </select>
                       </div>
                       <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label className="form-label">Location</label>
+                        <label className="form-label">Locations</label>
                         {activeBranches.length === 0 ? (
                           <div style={{ fontSize: 12, color: 'var(--text3)' }}>
                             No locations available — add one in Manage Locations first
                           </div>
                         ) : (
                           <>
-                            <select
-                              className="form-select"
-                              style={{ width: '100%' }}
-                              value={editForm.branchId || ''}
-                              onChange={e => setEditForm(f => ({ ...f, branchId: e.target.value || null }))}
-                            >
-                              <option value="">Select a location…</option>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                               {activeBranches.map(b => (
-                                <option key={b.id} value={b.id}>{b.name}</option>
+                                <label key={b.id} style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, color: 'var(--text2)' }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={(editForm.branchIds || []).includes(b.id)}
+                                    onChange={e => toggleFormLocation(setEditForm, b.id, e.target.checked)}
+                                  />
+                                  {b.name}
+                                </label>
                               ))}
-                            </select>
-                            {!editForm.branchId && (
+                            </div>
+                            {(editForm.branchIds || []).length === 0 && (
                               <div style={{ fontSize: 11, color: 'var(--amber)', marginTop: 4 }}>
-                                No location assigned yet — please select one.
+                                No locations assigned yet — please select at least one.
                               </div>
                             )}
                           </>
                         )}
                       </div>
-                      {editForm.role !== '' && (
-                        <div>
-                          <div className="form-label">Program Access</div>
-                          {!editForm.branchId ? (
-                            <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 8 }}>
-                              Select a location to see available programs
+                      {editForm.role !== '' && (editForm.branchIds || []).length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                          {activeBranches.filter(b => (editForm.branchIds || []).includes(b.id)).map(b => (
+                            <div key={b.id}>
+                              <div className="form-label" style={{ marginBottom: 4 }}>{b.name} — Program Access</div>
+                              <LocationCourseSection
+                                locationName={b.name}
+                                courseIds={editForm.coursesByBranch?.[b.id] || []}
+                                onChange={ids => setFormLocationCourses(setEditForm, b.id, ids)}
+                                availableCourseIds={availableCourseIdsForLocation(editFormCourseBranchesByLocation, b.id)}
+                                loading={editFormCourseBranchesLoading}
+                                coursesByPillar={coursesByPillar}
+                              />
                             </div>
-                          ) : editFormCourseBranchesLoading ? (
-                            <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 8 }}>
-                              <span className="spin">⟳</span> Loading…
-                            </div>
-                          ) : (
-                            <>
-                              {(editForm.courses || []).some(id => !editAvailableCourseIds.has(id)) && (
-                                <div style={{ fontSize: 11, color: 'var(--amber)', marginTop: 8 }}>
-                                  Some selected programs aren&apos;t offered in this location — review below.
-                                </div>
-                              )}
-                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
-                                {PILLAR_LIST.map(pillar => {
-                                  const availablePillarCourses = (coursesByPillar[pillar] || [])
-                                    .filter(c => editAvailableCourseIds.has(c.id));
-                                  const pillarCourses = (coursesByPillar[pillar] || []).filter(c =>
-                                    editAvailableCourseIds.has(c.id) || (editForm.courses || []).includes(c.id)
-                                  );
-                                  if (pillarCourses.length === 0) return null;
-                                  const allSelected = pillarCourses.length > 0 &&
-                                    pillarCourses.every(c => editForm.courses?.includes(c.id));
-                                  const someSelected = pillarCourses.some(c => editForm.courses?.includes(c.id));
-                                  return (
-                                    <div key={pillar} style={{
-                                      border: '1px solid var(--border)',
-                                      borderRadius: 8,
-                                      padding: '10px 12px',
-                                      background: 'var(--surface2)',
-                                    }}>
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                                        <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', flex: 1 }}>
-                                          <input
-                                            type="checkbox"
-                                            checked={allSelected}
-                                            ref={el => { if (el) el.indeterminate = someSelected && !allSelected; }}
-                                            onChange={e => setEditForm(f => ({
-                                              ...f,
-                                              courses: e.target.checked
-                                                ? [...new Set([...(f.courses || []), ...availablePillarCourses.map(c => c.id)])]
-                                                : (f.courses || []).filter(id => !pillarCourses.some(c => c.id === id)),
-                                            }))}
-                                          />
-                                          <span style={{ fontSize: 11, fontWeight: 700, color: PILLAR_COLORS[pillar], textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                                            {pillar}
-                                          </span>
-                                        </label>
-                                      </div>
-                                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px' }}>
-                                        {pillarCourses.map(course => {
-                                          const checked = editForm.courses?.includes(course.id) || false;
-                                          const isMismatch = checked && !editAvailableCourseIds.has(course.id);
-                                          return (
-                                            <label key={course.id} style={{
-                                              display: 'flex', alignItems: 'center', gap: 4, fontSize: 12,
-                                              color: isMismatch ? 'var(--amber)' : 'var(--text2)',
-                                              cursor: 'pointer', whiteSpace: 'nowrap',
-                                            }}>
-                                              <input
-                                                type="checkbox"
-                                                checked={checked}
-                                                onChange={e => setEditForm(f => ({
-                                                  ...f,
-                                                  courses: e.target.checked
-                                                    ? [...(f.courses || []), course.id]
-                                                    : (f.courses || []).filter(id => id !== course.id),
-                                                }))}
-                                              />
-                                              {course.name}
-                                              {isMismatch && (
-                                                <span style={{ fontSize: 10, color: 'var(--amber)' }}>
-                                                  (Not offered in {editLocationName})
-                                                </span>
-                                              )}
-                                            </label>
-                                          );
-                                        })}
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </>
-                          )}
+                          ))}
                         </div>
                       )}
                     </div>
@@ -666,7 +707,7 @@ export default function AdminPage({ appUser, courses }) {
                       </div>
                       <div className="user-card-email">{u.email}</div>
                       <div className="user-card-pillars">
-                        {u.role === 'admin' && (!u.courses || u.courses.length === 0) ? (
+                        {u.role === 'admin' && allCourseIds.length === 0 ? (
                           <span className="badge badge-blue">Full Access</span>
                         ) : (
                           <span className="badge badge-gray">
@@ -681,21 +722,20 @@ export default function AdminPage({ appUser, courses }) {
                         }}>
                           {u.role}
                         </span>
-                        {(() => {
-                          const userBranch = branches.find(b => b.id === u.branchId);
-                          return userBranch ? (
-                            <span className="badge" style={{
+                        {userBranches.length > 0 ? (
+                          userBranches.map(b => (
+                            <span key={b.id} className="badge" style={{
                               marginLeft: 4,
                               background: '#0d948822',
                               color: '#0d9488',
                               border: '1px solid #0d948844',
                             }}>
-                              {userBranch.name}
+                              {b.name}
                             </span>
-                          ) : (
-                            <span className="badge badge-gray" style={{ marginLeft: 4 }}>Unassigned</span>
-                          );
-                        })()}
+                          ))
+                        ) : (
+                          <span className="badge badge-gray" style={{ marginLeft: 4 }}>Unassigned</span>
+                        )}
                       </div>
                     </>
                   )}
@@ -756,7 +796,7 @@ export default function AdminPage({ appUser, courses }) {
                 <div className="card" style={{ padding: 0 }}>
                   {branches.slice().sort((a, b) => a.order - b.order).map((b, idx, arr) => {
                     const isEditingBranch = editBranchId === b.id;
-                    const branchUserCount = users.filter(u => u.branchId === b.id).length;
+                    const branchUserCount = users.filter(u => (u.branchIds || []).includes(b.id)).length;
                     return (
                       <div
                         key={b.id}
@@ -951,114 +991,48 @@ export default function AdminPage({ appUser, courses }) {
                 </select>
               </div>
               <div className="form-group">
-                <label className="form-label">Location</label>
+                <label className="form-label">Locations</label>
                 {activeBranches.length === 0 ? (
                   <div style={{ fontSize: 12, color: 'var(--text3)' }}>
                     No locations available — add one in Manage Locations first
                   </div>
                 ) : (
-                  <select
-                    className="form-select"
-                    value={addForm.branchId || ''}
-                    onChange={e => setAddForm(f => ({ ...f, branchId: e.target.value || null }))}
-                  >
-                    <option value="">Select a location…</option>
-                    {activeBranches.map(b => (
-                      <option key={b.id} value={b.id}>{b.name}</option>
-                    ))}
-                  </select>
+                  <>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {activeBranches.map(b => (
+                        <label key={b.id} style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, color: 'var(--text2)' }}>
+                          <input
+                            type="checkbox"
+                            checked={(addForm.branchIds || []).includes(b.id)}
+                            onChange={e => toggleFormLocation(setAddForm, b.id, e.target.checked)}
+                          />
+                          {b.name}
+                        </label>
+                      ))}
+                    </div>
+                    {(addForm.branchIds || []).length === 0 && (
+                      <div style={{ fontSize: 11, color: 'var(--amber)', marginTop: 4 }}>
+                        No locations assigned yet — please select at least one.
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
-              {addForm.role !== '' && (
-                <div className="form-group">
-                  <label className="form-label">Program Access</label>
-                  {!addForm.branchId ? (
-                    <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 8 }}>
-                      Select a location to see available programs
+              {addForm.role !== '' && (addForm.branchIds || []).length > 0 && (
+                <div className="form-group" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                  {activeBranches.filter(b => (addForm.branchIds || []).includes(b.id)).map(b => (
+                    <div key={b.id}>
+                      <div className="form-label" style={{ marginBottom: 4 }}>{b.name} — Program Access</div>
+                      <LocationCourseSection
+                        locationName={b.name}
+                        courseIds={addForm.coursesByBranch?.[b.id] || []}
+                        onChange={ids => setFormLocationCourses(setAddForm, b.id, ids)}
+                        availableCourseIds={availableCourseIdsForLocation(addFormCourseBranchesByLocation, b.id)}
+                        loading={addFormCourseBranchesLoading}
+                        coursesByPillar={coursesByPillar}
+                      />
                     </div>
-                  ) : addFormCourseBranchesLoading ? (
-                    <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 8 }}>
-                      <span className="spin">⟳</span> Loading…
-                    </div>
-                  ) : (
-                    <>
-                      {(addForm.courses || []).some(id => !addAvailableCourseIds.has(id)) && (
-                        <div style={{ fontSize: 11, color: 'var(--amber)', marginTop: 8 }}>
-                          Some selected programs aren&apos;t offered in this location — review below.
-                        </div>
-                      )}
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
-                        {PILLAR_LIST.map(pillar => {
-                          const availablePillarCourses = (coursesByPillar[pillar] || [])
-                            .filter(c => addAvailableCourseIds.has(c.id));
-                          const pillarCourses = (coursesByPillar[pillar] || []).filter(c =>
-                            addAvailableCourseIds.has(c.id) || (addForm.courses || []).includes(c.id)
-                          );
-                          if (pillarCourses.length === 0) return null;
-                          const allSelected = pillarCourses.length > 0 &&
-                            pillarCourses.every(c => addForm.courses?.includes(c.id));
-                          const someSelected = pillarCourses.some(c => addForm.courses?.includes(c.id));
-                          return (
-                            <div key={pillar} style={{
-                              border: '1px solid var(--border)',
-                              borderRadius: 8,
-                              padding: '10px 12px',
-                              background: 'var(--surface2)',
-                            }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                                <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', flex: 1 }}>
-                                  <input
-                                    type="checkbox"
-                                    checked={allSelected}
-                                    ref={el => { if (el) el.indeterminate = someSelected && !allSelected; }}
-                                    onChange={e => setAddForm(f => ({
-                                      ...f,
-                                      courses: e.target.checked
-                                        ? [...new Set([...(f.courses || []), ...availablePillarCourses.map(c => c.id)])]
-                                        : (f.courses || []).filter(id => !pillarCourses.some(c => c.id === id)),
-                                    }))}
-                                  />
-                                  <span style={{ fontSize: 11, fontWeight: 700, color: PILLAR_COLORS[pillar], textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                                    {pillar}
-                                  </span>
-                                </label>
-                              </div>
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px' }}>
-                                {pillarCourses.map(course => {
-                                  const checked = addForm.courses?.includes(course.id) || false;
-                                  const isMismatch = checked && !addAvailableCourseIds.has(course.id);
-                                  return (
-                                    <label key={course.id} style={{
-                                      display: 'flex', alignItems: 'center', gap: 4, fontSize: 12,
-                                      color: isMismatch ? 'var(--amber)' : 'var(--text2)',
-                                      cursor: 'pointer', whiteSpace: 'nowrap',
-                                    }}>
-                                      <input
-                                        type="checkbox"
-                                        checked={checked}
-                                        onChange={e => setAddForm(f => ({
-                                          ...f,
-                                          courses: e.target.checked
-                                            ? [...(f.courses || []), course.id]
-                                            : (f.courses || []).filter(id => id !== course.id),
-                                        }))}
-                                      />
-                                      {course.name}
-                                      {isMismatch && (
-                                        <span style={{ fontSize: 10, color: 'var(--amber)' }}>
-                                          (Not offered in {addLocationName})
-                                        </span>
-                                      )}
-                                    </label>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </>
-                  )}
+                  ))}
                 </div>
               )}
             </div>

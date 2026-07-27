@@ -183,18 +183,18 @@ async function getUsers() {
 }
 
 async function addUser(body) {
-  const { name, email, role = 'user', pillars = [], courses = [], disabled = false, branchId = null } = body;
+  const { name, email, role = 'user', pillars = [], branchIds = [], coursesByBranch = {}, disabled = false } = body;
   if (!email || !name) return err(400, 'name and email required');
   await ddb.send(new PutCommand({
     TableName: USERS_TABLE,
-    Item: { email: email.toLowerCase(), name, role, pillars, courses, disabled, branchId, createdAt: new Date().toISOString() },
+    Item: { email: email.toLowerCase(), name, role, pillars, branchIds, coursesByBranch, disabled, createdAt: new Date().toISOString() },
     ConditionExpression: 'attribute_not_exists(email)',
   }));
   return ok({ success: true });
 }
 
 async function updateUser(email, body) {
-  const updates = ['name', 'role', 'pillars', 'courses', 'disabled', 'branchId'].filter(k => k in body);
+  const updates = ['name', 'role', 'pillars', 'branchIds', 'coursesByBranch', 'disabled'].filter(k => k in body);
   const newEmail = body.email ? body.email.toLowerCase() : null;
   const emailChanging = newEmail && newEmail !== email.toLowerCase();
   if (updates.length === 0 && !emailChanging) return err(400, 'Nothing to update');
