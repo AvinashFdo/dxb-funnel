@@ -850,10 +850,27 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                           }
                         }
 
+                        // Only Team Entry's location-scoped Inquiry edit (isAdminOrManager &&
+                        // editMode && teamSelectedLocation — guaranteed true here whenever
+                        // isAdminOrManager is true, since the isAdminOrManager block above already
+                        // returned early otherwise) may decrease Inquiry. Everywhere else reaching
+                        // this shared render — a plain user's own entry, OR an admin/manager's own
+                        // entry via "My User View" — is increase-only. This is keyed off
+                        // isAdminOrManager (the EFFECTIVE role, derived from the possibly
+                        // viewMode-overridden appUser prop), NOT realRole/editMode directly: realRole
+                        // stays 'admin' even in My User View, and editMode is local state that
+                        // persists across the My User View toggle (EntryPage doesn't remount when
+                        // viewMode changes) — checking realRole/editMode here would incorrectly leave
+                        // an admin's own Inquiry decreasable/typeable in My User View if they'd left
+                        // Team Entry's Edit Mode on beforehand.
+                        // When true, the minus button is omitted entirely (not just disabled) — a
+                        // grayed-out button with no visible reason invites confusion for a BD rep;
+                        // just showing +/value without it reads as "this number only goes up" on its own.
+                        const inquiryIncreaseOnly = isInquiry && !isAdminOrManager;
                         return (
                           <td key={stage.name}>
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                              {!isInquiry && (
+                              {!inquiryIncreaseOnly && (
                                 <button
                                   onClick={() => handleInput(course.name, stage.name, val - 1)}
                                   style={{
@@ -869,22 +886,17 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                   onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
                                 >−</button>
                               )}
-                              {(() => {
-                                const inquiryLocked = isInquiry && !(realRole === 'admin' && editMode);
-                                return (
-                                  <input
-                                    className="entry-input"
-                                    type="number"
-                                    min="0"
-                                    value={val || ''}
-                                    placeholder="0"
-                                    onChange={e => handleInput(course.name, stage.name, e.target.value)}
-                                    readOnly={inquiryLocked}
-                                    disabled={inquiryLocked}
-                                    style={{ width: 44, borderRadius: isInquiry ? '4px 0 0 4px' : 0, borderLeft: isInquiry ? undefined : 'none', borderRight: 'none', textAlign: 'center', cursor: inquiryLocked ? 'default' : undefined, background: inquiryLocked ? 'var(--surface2)' : undefined, opacity: inquiryLocked ? 1 : undefined }}
-                                  />
-                                );
-                              })()}
+                              <input
+                                className="entry-input"
+                                type="number"
+                                min="0"
+                                value={val || ''}
+                                placeholder="0"
+                                onChange={e => handleInput(course.name, stage.name, e.target.value)}
+                                readOnly={inquiryIncreaseOnly}
+                                disabled={inquiryIncreaseOnly}
+                                style={{ width: 44, borderRadius: inquiryIncreaseOnly ? '4px 0 0 4px' : 0, borderLeft: inquiryIncreaseOnly ? undefined : 'none', borderRight: 'none', textAlign: 'center', cursor: inquiryIncreaseOnly ? 'default' : undefined, background: inquiryIncreaseOnly ? 'var(--surface2)' : undefined, opacity: inquiryIncreaseOnly ? 1 : undefined }}
+                              />
                               <button
                                 onClick={() => handleInput(course.name, stage.name, val + 1)}
                                 style={{
