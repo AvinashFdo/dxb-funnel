@@ -23,8 +23,22 @@ export const deleteUser = (email) =>
 export const getData = (email, year, month) =>
   api.get(`/data/${encodeURIComponent(`${email}#${year}-${month}`)}`).then(r => r.data);
 
-export const saveData = (email, year, month, payload) =>
-  api.put(`/data/${encodeURIComponent(`${email}#${year}-${month}`)}`, payload).then(r => r.data);
+// branchId provided (personal per-location saves, and Team View's own direct Inquiry edit) →
+// body is { branchId, payload }, matching putDataEntry's Stage 5 contract (merges into
+// payload[courseName][branchId] server-side). branchId omitted → body is the raw payload,
+// unchanged from before Stage 5 — NOTE: the backend now requires branchId on every write, so
+// this no-branchId form will 400 if anything still calls it that way (course structural
+// actions no longer do — see updateCourseKeyInEntries below).
+export const saveData = (email, year, month, payload, branchId = null) =>
+  api.put(`/data/${encodeURIComponent(`${email}#${year}-${month}`)}`, branchId ? { branchId, payload } : payload).then(r => r.data);
+
+// Structural rename/delete of a course's KEY across every dxb-funnel entry, independent of
+// location — newName omitted deletes the key entirely, provided renames it. Deliberately
+// bypasses saveData/putDataEntry entirely (see updateCourseKeyAcrossEntries in lambda/index.mjs
+// for why): a course's name/existence is global, not per-branchId, so there's no single
+// branchId a cross-user, cross-location key move could sensibly attach to.
+export const updateCourseKeyInEntries = ({ oldName, newName }) =>
+  api.post('/data/course-key', { oldName, newName }).then(r => r.data);
 
 export const getTeamData = (year, month) =>
   api.get(`/data/team/${year}-${month}`).then(r => r.data);

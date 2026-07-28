@@ -76,6 +76,14 @@ export const handler = async (event) => {
     }
 
     // ── Data ──────────────────────────────────────────────────────────────────
+    // Structural rename/delete of a course's KEY across every dxb-funnel entry, independent
+    // of location — a course's existence/name is global, never per-branchId, so this is
+    // intentionally NOT routed through putDataEntry's per-location merge logic (there is no
+    // single branchId a cross-user, cross-location key move could sensibly attach to).
+    if (path === '/data/course-key') {
+      if (method === 'POST') return await updateCourseKeyAcrossEntries(JSON.parse(event.body || '{}'));
+    }
+
     const teamMatch = path.match(/^\/data\/team\/(.+)$/);
     if (teamMatch) {
       const intake = decodeURIComponent(teamMatch[1]); // "2025-Jun"
@@ -231,6 +239,8 @@ async function deleteUserRecord(email) {
 
 // ── Data handlers ─────────────────────────────────────────────────────────────
 // Key format: "{email}#{year}-{month}"  e.g. "john@org.com#2025-Jun"
+// Payload shape (Stage 5): { courseName: { branchId: { stageName: number, ... }, ... }, ... }
+// — the same course run in two locations now holds fully independent stage numbers.
 
 async function getDataEntry(key) {
   const res = await ddb.send(new GetCommand({
@@ -240,15 +250,31 @@ async function getDataEntry(key) {
   return ok(res.Item || null);
 }
 
-async function putDataEntry(key, payload) {
+// body = { branchId, payload: { courseName: { stageName: number, ... }, ... } } — payload
+// here is scoped to ONE location (matches how EntryPage's personal switcher will hold only
+// the active location's courses in memory). Merges into the existing record at
+// payload[courseName][branchId] rather than replacing the whole item, so saving one
+// location's numbers never clobbers another location's numbers for the same course (or any
+// other course entirely) — this is the reason a save now needs a GetCommand first instead of
+// a blind PutCommand like before.
+async function putDataEntry(key, body) {
+  const { branchId, payload: locationPayload } = body;
+  if (!branchId) return err(400, 'branchId required');
   const [emailPart, intake] = key.split('#');
+
+  const existing = await ddb.send(new GetCommand({ TableName: DATA_TABLE, Key: { pk: key } }));
+  const mergedPayload = { ...(existing.Item?.payload || {}) };
+  Object.entries(locationPayload || {}).forEach(([courseName, stageMap]) => {
+    mergedPayload[courseName] = { ...(mergedPayload[courseName] || {}), [branchId]: stageMap };
+  });
+
   await ddb.send(new PutCommand({
     TableName: DATA_TABLE,
     Item: {
       pk:        key,
       email:     emailPart,
       intake:    intake,
-      payload,
+      payload:   mergedPayload,
       updatedAt: new Date().toISOString(),
     },
   }));
@@ -273,6 +299,33 @@ async function getTeamData(intake) {
     };
   });
   return ok(result);
+}
+
+// body = { oldName, newName }. newName omitted/falsy → delete the key entirely. Renames or
+// removes a course's KEY across every dxb-funnel entry that has one, preserving whatever is
+// under it as-is (the full { branchId: { stageName: value } } structure, for every location
+// at once) — this is a structural key move/removal, not a stage-value write, so it
+// deliberately does not go through putDataEntry at all. Only ever called from Team View's
+// "All Locations" edit mode (see EntryPage.jsx), since a course's name/existence isn't a
+// per-location concept.
+async function updateCourseKeyAcrossEntries(body) {
+  const { oldName, newName } = body;
+  if (!oldName) return err(400, 'oldName required');
+
+  const res = await ddb.send(new ScanCommand({ TableName: DATA_TABLE }));
+  const items = (res.Items || []).filter(item =>
+    item.payload && Object.prototype.hasOwnProperty.call(item.payload, oldName)
+  );
+
+  await Promise.all(items.map(item => {
+    const payload = { ...item.payload };
+    const value = payload[oldName];
+    delete payload[oldName];
+    if (newName) payload[newName] = value;
+    return ddb.send(new PutCommand({ TableName: DATA_TABLE, Item: { ...item, payload } }));
+  }));
+
+  return ok({ success: true, updated: items.length });
 }
 
 // ── Stages handlers ───────────────────────────────────────────────────────────

@@ -136,7 +136,7 @@ function LocationCourseSection({ locationName, courseIds, onChange, availableCou
   );
 }
 
-export default function AdminPage({ appUser, courses }) {
+export default function AdminPage({ appUser, courses, refreshAppUser }) {
   const isMobile = useIsMobile();
   const [users, setUsers]                   = useState([]);
   const [loading, setLoading]               = useState(true);
@@ -320,6 +320,10 @@ export default function AdminPage({ appUser, courses }) {
       flash('success', 'User updated');
       setEdit(null);
       load();
+      // Editing your OWN record (e.g. adding a course to your own coursesByBranch) must
+      // refresh the live appUser App.jsx holds, or the change won't show on EntryPage/
+      // DashboardPage until a full reload — see refreshAppUser's definition in App.jsx.
+      if (editEmail.toLowerCase() === appUser?.email?.toLowerCase()) refreshAppUser?.();
     } catch { flash('error', 'Failed to update user'); }
   };
 

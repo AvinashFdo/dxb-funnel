@@ -122,6 +122,21 @@ function App() {
       .catch(() => setTargets([]));
   };
 
+  // appUser is fetched once at login and never re-fetched afterwards. If an admin/manager
+  // edits their OWN record via AdminPage.jsx (e.g. adding a course to their own
+  // coursesByBranch for a location), that edit lands in the DB immediately but this stale
+  // in-memory appUser never picks it up — so a newly-added course silently doesn't show on
+  // EntryPage/DashboardPage until a full page reload. Call this after such a self-edit.
+  const refreshAppUser = () => {
+    if (!appUser?.email) return;
+    getUsers()
+      .then(users => {
+        const match = users.find(u => u.email.toLowerCase() === appUser.email.toLowerCase() && !u.disabled);
+        if (match) setAppUser(prev => ({ ...match, name: match.name || prev?.name || match.email }));
+      })
+      .catch(() => {});
+  };
+
   // ── Fetch courses from API once appUser is loaded ─────────────────────────
   useEffect(() => {
     if (!appUser) return;
@@ -230,12 +245,12 @@ function App() {
 
   const page = (() => {
     switch (currentPage) {
-      case 'dashboard': return <DashboardPage appUser={effectiveUser} intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} />;
+      case 'dashboard': return <DashboardPage appUser={effectiveUser} intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} branches={branches} />;
       case 'team':      return <TeamPage      intake={intake} stages={stages} courses={courses} targets={targets} branches={branches} refreshTargets={() => fetchTargets(year, month)} teamSelectedCourseId={teamSelectedCourseId} onTeamCourseFilter={setTeamSelectedCourseId} teamSelectedEmail={teamSelectedEmail} onTeamMemberFilter={(email) => { setTeamSelectedEmail(email); setTeamSelectedCourseId(null); setTeamSelectedPillar(null); setTeamSelectedLocation(null); }} teamSelectedPillar={teamSelectedPillar} onTeamPillarFilter={setTeamSelectedPillar} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
       case 'progression': return <ProgressionReportPage appUser={appUser} courses={courses} stages={stages} targets={targets} branches={branches} intake={intake} />;
       case 'admin':
         return (appUser.role === 'admin' || appUser.role === 'manager')
-          ? <AdminPage appUser={appUser} courses={courses} />
+          ? <AdminPage appUser={appUser} courses={courses} refreshAppUser={refreshAppUser} />
           : <EntryPage appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={setViewMode} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
       default:          return <EntryPage     appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={setViewMode} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
     }

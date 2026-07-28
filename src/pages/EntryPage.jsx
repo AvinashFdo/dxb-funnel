@@ -1,6 +1,6 @@
 ﻿import React, { useState, useEffect, useRef } from 'react';
 import { PILLAR_LIST, PILLAR_COLORS, stageColorByName } from '../constants';
-import { getData, saveData, addStage, updateStage, deleteStage, addCourse, updateCourse, deleteCourse, setTarget, getTeamData, getUsers, getCourseBranches } from '../api';
+import { getData, saveData, addStage, updateStage, deleteStage, addCourse, updateCourse, deleteCourse, updateCourseKeyInEntries, setTarget, getTeamData, getUsers, getCourseBranches } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
 const CALCULATED_STAGES = ['Forecast', 'Variance'];
@@ -67,6 +67,11 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [teamUsers, setTeamUsers]                   = useState([]);
   const [locationCourseIds, setLocationCourseIds]   = useState(null);
   const [locationModalOpen, setLocationModalOpen]   = useState(false);
+  // Personal view's own location switcher — only relevant/shown for a person with 2+
+  // locations (someone with 0 or 1 gets no switcher, see personalLocations below). Defaults
+  // to the viewer's first assigned location; no cross-session persistence is needed.
+  const [personalSelectedLocation, setPersonalSelectedLocation] = useState(() => (appUser?.branchIds || [])[0] || null);
+  const [personalLocationModalOpen, setPersonalLocationModalOpen] = useState(false);
   const dataRequestId = useRef(0);
 
   const isAdminOrManager = appUser?.role === 'admin' || appUser?.role === 'manager';
@@ -77,17 +82,21 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const selectedLocationName = teamSelectedLocation
     ? activeBranches.find(b => b.id === teamSelectedLocation)?.name
     : null;
+  // Only the viewer's OWN locations (not every branch in the system) — this is "my own work".
+  const personalLocations = activeBranches.filter(b => (appUser?.branchIds || []).includes(b.id));
+  const personalLocationName = activeBranches.find(b => b.id === personalSelectedLocation)?.name || '';
 
   const pageSubtitle = isAdminOrManager
     ? `Aggregated${selectedLocationName ? ` · ${selectedLocationName}` : ''} · ${month} ${year} intake`
     : `${appUser?.name} · ${month} ${year} intake`;
 
-  // A rep's own EntryPage isn't location-switcher-aware (that's a later stage of this
-  // redesign) — for now it shows the union of their courses across ALL assigned locations,
-  // same as it effectively did before locations existed.
+  // Personal view scopes to whichever single location the switcher is on (or the viewer's
+  // only location, or none if they have none assigned) — never a union across locations.
+  // With exactly 1 location, personalSelectedLocation IS that location, so this naturally
+  // collapses to "show that location's courses" with no special-casing needed.
   const userCourseIds = isAdminOrManager
     ? null
-    : [...new Set(Object.values(appUser?.coursesByBranch || {}).flat())];
+    : (appUser?.coursesByBranch?.[personalSelectedLocation] || []);
 
   const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
     acc[pillar] = (courses || [])
@@ -106,6 +115,25 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     ? stages
     : stages.filter(s => s.active !== false);
 
+  // Stage 5: Team View's aggregated `data` stays flat (courseName -> stageMap) — untouched
+  // here, a separate follow-up step. Personal view's `data` is now courseName -> branchId ->
+  // stageMap, so every stage-map read for personal view must drill into the active location.
+  // Centralizing this in one helper means pillarTotal/grandTotal/calcForecast/calcVariance/CSV
+  // export/cell rendering all get the location-scoping for free without touching each one's
+  // own logic.
+  const getCourseStageMap = (courseName) =>
+    isAdminOrManager
+      ? (data[courseName] || {})
+      : (data[courseName]?.[personalSelectedLocation] || {});
+
+  // Extracts just the active location's flat courseName->stageMap slice out of personal
+  // view's full nested `data`, to match putDataEntry's { branchId, payload } contract — the
+  // full nested `data` itself never gets sent as-is (it would double-nest branchId server-side).
+  const buildLocationPayload = (fullData, branchId) =>
+    Object.fromEntries(
+      Object.entries(fullData).map(([courseName, byBranch]) => [courseName, byBranch?.[branchId] || {}])
+    );
+
   useEffect(() => {
     if (!isAdminOrManager) return;
     getUsers()
@@ -113,8 +141,8 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
       .catch(() => setTeamUsers([]));
   }, [isAdminOrManager]);
 
-  // The location switcher modal has no input field of its own to hang an Escape onKeyDown off
-  // of (unlike e.g. the Add Location modal's name field), so it gets its own listener instead.
+  // Neither location switcher modal has an input field of its own to hang an Escape onKeyDown
+  // off of (unlike e.g. the Add Location modal's name field), so each gets its own listener.
   useEffect(() => {
     if (!locationModalOpen) return;
     const handler = e => { if (e.key === 'Escape') setLocationModalOpen(false); };
@@ -122,21 +150,41 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     return () => document.removeEventListener('keydown', handler);
   }, [locationModalOpen]);
 
-  // Row structure (which courses appear at all) for the active location selection comes
-  // entirely from funnel-course-branches — never from whether any entry data exists. A specific
-  // location scopes to that location's availability; "All Locations" (no branchId) scopes to the
-  // union of every location's availability, so a course offered nowhere still doesn't show up.
   useEffect(() => {
-    if (!isAdminOrManager) {
-      setLocationCourseIds(null);
+    if (!personalLocationModalOpen) return;
+    const handler = e => { if (e.key === 'Escape') setPersonalLocationModalOpen(false); };
+    document.addEventListener('keydown', handler);
+    return () => document.removeEventListener('keydown', handler);
+  }, [personalLocationModalOpen]);
+
+  // Row structure (which courses appear at all) for the active location selection.
+  // Team View: a SPECIFIC location scopes strictly to that location's funnel-course-branches
+  // availability (unchanged). "All Locations" is corrected (was previously a union of every
+  // location's active course-branch rows, which incorrectly hid any course nobody had ever
+  // switched on anywhere — e.g. Business, which has zero active rows at any location) — the
+  // confirmed business rule is that "All Locations" must show every globally-active course
+  // regardless of per-location Course Availability, exactly like TeamPage.jsx's own "All
+  // Locations" behavior. So locationCourseIds is null (no restriction) here; only the global
+  // course.active flag (admin's activate/deactivate) still gates row visibility via
+  // coursesByPillar's own filter. Personal view is unchanged: scopes to the switcher's
+  // selected location (or no restriction if the viewer has no assigned location to scope to).
+  useEffect(() => {
+    if (isAdminOrManager) {
+      if (!teamSelectedLocation) { setLocationCourseIds(null); return; }
+      getCourseBranches({ branchId: teamSelectedLocation })
+        .then(res => {
+          setLocationCourseIds(new Set((res || []).filter(cb => cb.active === true).map(cb => cb.courseId)));
+        })
+        .catch(() => setLocationCourseIds(new Set()));
       return;
     }
-    getCourseBranches(teamSelectedLocation ? { branchId: teamSelectedLocation } : {})
+    if (!personalSelectedLocation) { setLocationCourseIds(null); return; }
+    getCourseBranches({ branchId: personalSelectedLocation })
       .then(res => {
         setLocationCourseIds(new Set((res || []).filter(cb => cb.active === true).map(cb => cb.courseId)));
       })
       .catch(() => setLocationCourseIds(new Set()));
-  }, [isAdminOrManager, teamSelectedLocation]);
+  }, [isAdminOrManager, teamSelectedLocation, personalSelectedLocation]);
 
   useEffect(() => {
     if (!appUser?.email) return;
@@ -154,9 +202,9 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
             // "All Locations": every user, scoped to the union of their courses across
             // ALL of their assigned locations' coursesByBranch entries. A course id
             // repeated under 2+ of a user's own locations still collapses to one Set
-            // entry, and each user's payload only ever has one real entry per course
-            // anyway — so a shared course (e.g. one rep assigned it under both Dubai
-            // and South Africa) is counted exactly once here, never twice.
+            // entry here (this Set only decides which COURSE ROWS are visible) — the
+            // per-branch stage VALUES themselves are summed separately below, now that
+            // Stage 5 made them genuinely independent per location.
             let allowedCourseIds;
             if (teamSelectedLocation) {
               if (!userRecord?.branchIds?.includes(teamSelectedLocation)) return;
@@ -168,11 +216,23 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
               (courses || []).filter(c => allowedCourseIds.has(c.id)).map(c => c.name)
             );
             const payload = entry?.payload || {};
-            Object.entries(payload).forEach(([course, stageMap]) => {
+            // Stage 5: payload[course] is now { branchId: { stageName: value } }, not a flat
+            // stage map. A specific location sums only that location's own numbers. "All
+            // Locations" sums across every branchId this user holds data for under this
+            // course — under Stage 5 these are genuinely independent pipelines (e.g. the same
+            // course run in Dubai AND South Africa), so both legitimately count toward the
+            // company-wide total; this replaces the pre-Stage-5 "shared, counted once"
+            // assumption that used to live in this comment.
+            Object.entries(payload).forEach(([course, byBranch]) => {
               if (!allowedCourseNames.has(course)) return;
               if (!agg[course]) agg[course] = {};
-              Object.entries(stageMap).forEach(([stage, val]) => {
-                agg[course][stage] = (agg[course][stage] || 0) + (val || 0);
+              const stageMaps = teamSelectedLocation
+                ? [byBranch?.[teamSelectedLocation] || {}]
+                : Object.values(byBranch || {});
+              stageMaps.forEach(stageMap => {
+                Object.entries(stageMap).forEach(([stage, val]) => {
+                  agg[course][stage] = (agg[course][stage] || 0) + (val || 0);
+                });
               });
             });
           });
@@ -191,12 +251,32 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     }
   }, [appUser?.email, isAdminOrManager, year, month, teamSelectedLocation, teamUsers, courses]);
 
-  const triggerSave = (newData) => {
+  // isAdminOrManager/personalSelectedLocation are captured in this closure at the moment
+  // triggerSave is CALLED (synchronously, from the same keystroke/click that built newData) —
+  // not 800ms later when the debounced request actually fires. So if someone edits a Dubai
+  // cell then immediately switches the personal switcher to South Africa before the debounce
+  // elapses, the save still correctly lands on Dubai (whatever was active when the edit was
+  // made), never silently retargeting to whatever location happens to be active by the time
+  // the network call fires.
+  // saveOverride, when passed, replaces the default save entirely — used by Team View's
+  // direct Inquiry edit (see handleInput) to send a narrow single-course/single-stage payload
+  // instead of the whole aggregate `newData`. Every other caller (handleAddCourse, course
+  // rename/delete) passes no override and keeps the exact pre-Stage-5 behavior: saveData with
+  // no branchId. That call now 400s against the real backend (putDataEntry requires branchId
+  // on every write) — a known, deliberately deferred consequence of Stage 5, not something
+  // fixed here; see structural course actions in the summary.
+  const triggerSave = (newData, saveOverride) => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
     setSave('saving');
     saveTimer.current = setTimeout(async () => {
       try {
-        await saveData(appUser.email, year, month, newData);
+        if (saveOverride) {
+          await saveOverride();
+        } else if (isAdminOrManager) {
+          await saveData(appUser.email, year, month, newData);
+        } else {
+          await saveData(appUser.email, year, month, buildLocationPayload(newData, personalSelectedLocation), personalSelectedLocation);
+        }
         setSave('saved');
         setTimeout(() => setSave('idle'), 2000);
       } catch {
@@ -208,8 +288,18 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const handleInput = (course, stage, value) => {
     const n = Math.max(0, parseInt(value) || 0);
     setData(prev => {
-      const next = { ...prev, [course]: { ...prev[course], [stage]: n } };
-      triggerSave(next);
+      const next = isAdminOrManager
+        ? { ...prev, [course]: { ...prev[course], [stage]: n } }
+        : { ...prev, [course]: { ...prev[course], [personalSelectedLocation]: { ...prev[course]?.[personalSelectedLocation], [stage]: n } } };
+      // Team View's direct edit (only reachable for the Inquiry stage — see the
+      // isAdminOrManager fallthrough gate below) writes a narrow payload scoped to the active
+      // location's branchId for this specific admin's own email, matching putDataEntry's
+      // merge contract — never the whole aggregate `next`, which would otherwise merge
+      // summed-across-reps numbers into this admin's own personal dxb-funnel entry.
+      const saveOverride = isAdminOrManager
+        ? () => saveData(appUser.email, year, month, { [course]: { [stage]: n } }, teamSelectedLocation)
+        : undefined;
+      triggerSave(next, saveOverride);
       return next;
     });
   };
@@ -221,9 +311,12 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
       alert('A course with that name already exists');
       return;
     }
+    // No dxb-funnel write is needed here (removed the old triggerSave call) — a brand new
+    // course has no entries anywhere yet, under any name, for any user or location. The empty
+    // `{}` row below is purely a local optimistic-UI placeholder so it appears immediately;
+    // the real source of truth is the funnel-courses row created by addCourse just below.
     const newData = { ...data, [name]: {} };
     setData(newData);
-    triggerSave(newData);
     setAddingCoursePillar(null);
     setNewCourseName('');
     addCourse({ name, pillar, order: coursesByPillar[pillar]?.length || 0 })
@@ -277,7 +370,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   };
 
   const pillarTotal = (pillar, stage) =>
-    (coursesByPillar[pillar] || []).filter(c => c.active !== false).reduce((a, c) => a + (data[c.name]?.[stage] || 0), 0);
+    (coursesByPillar[pillar] || []).filter(c => c.active !== false).reduce((a, c) => a + (getCourseStageMap(c.name)[stage] || 0), 0);
 
   const grandTotal = (stage) =>
     PILLAR_LIST.reduce((a, pillar) => a + pillarTotal(pillar, stage), 0);
@@ -288,9 +381,11 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const grandTargetTotal = () =>
     PILLAR_LIST.reduce((a, pillar) => a + pillarTargetTotal(pillar), 0);
 
+  // Only ever reachable in personal view (button is gated by !isAdminOrManager), so this
+  // always needs the branchId-scoped save — no isAdminOrManager branch needed here.
   const handleConfirmUpdate = async () => {
     try {
-      await saveData(appUser.email, year, month, data);
+      await saveData(appUser.email, year, month, buildLocationPayload(data, personalSelectedLocation), personalSelectedLocation);
       setSave('saved');
       setTimeout(() => setSave('idle'), 2000);
     } catch {
@@ -314,7 +409,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
         (coursesByPillar[pillar] || []).forEach(c => {
           rows.push([
             pillar, c.name,
-            ...visibleStages.map(s => data[c.name]?.[s.name] || 0),
+            ...visibleStages.map(s => getCourseStageMap(c.name)[s.name] || 0),
             getCourseTarget(c.id),
           ]);
         });
@@ -328,7 +423,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     };
     window.addEventListener('dxb-export-entry', handler);
     return () => window.removeEventListener('dxb-export-entry', handler);
-  }, [data, visibleStages, coursesByPillar, localTargets, targets, appUser, year, month, teamSelectedLocation]);
+  }, [data, visibleStages, coursesByPillar, localTargets, targets, appUser, year, month, teamSelectedLocation, personalSelectedLocation]);
 
   if (loading) {
     return (
@@ -364,6 +459,25 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                   <circle cx="12" cy="10" r="3"/>
                 </svg>
                 {selectedLocationName || 'All Locations'}
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="17 1 21 5 17 9"/>
+                  <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+                  <polyline points="7 23 3 19 7 15"/>
+                  <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+                </svg>
+              </button>
+            )}
+            {!isAdminOrManager && personalLocations.length > 1 && (
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => setPersonalLocationModalOpen(true)}
+                style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
+                  <circle cx="12" cy="10" r="3"/>
+                </svg>
+                {personalLocationName}
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <polyline points="17 1 21 5 17 9"/>
                   <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
@@ -535,12 +649,15 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                               onKeyDown={e => {
                                 if (e.key === 'Enter') {
                                   if (courseNameInput.trim() && courseNameInput !== course.name) {
+                                    const newName = courseNameInput.trim();
                                     const newData = { ...data };
-                                    newData[courseNameInput.trim()] = newData[course.name] || {};
+                                    newData[newName] = newData[course.name] || {};
                                     delete newData[course.name];
                                     setData(newData);
-                                    triggerSave(newData);
-                                    updateCourse(course.id, { name: courseNameInput.trim() })
+                                    // Structural key move across every user's entry, every
+                                    // location at once — never a per-location saveData call.
+                                    updateCourseKeyInEntries({ oldName: course.name, newName }).catch(() => {});
+                                    updateCourse(course.id, { name: newName })
                                       .then(() => refreshCourses())
                                       .catch(() => {});
                                   }
@@ -549,12 +666,13 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                               }}
                               onBlur={() => {
                                 if (courseNameInput.trim() && courseNameInput !== course.name) {
+                                  const newName = courseNameInput.trim();
                                   const newData = { ...data };
-                                  newData[courseNameInput.trim()] = newData[course.name] || {};
+                                  newData[newName] = newData[course.name] || {};
                                   delete newData[course.name];
                                   setData(newData);
-                                  triggerSave(newData);
-                                  updateCourse(course.id, { name: courseNameInput.trim() })
+                                  updateCourseKeyInEntries({ oldName: course.name, newName }).catch(() => {});
+                                  updateCourse(course.id, { name: newName })
                                     .then(() => refreshCourses())
                                     .catch(() => {});
                                 }
@@ -589,8 +707,10 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                   )}
                                 </button>
                                 <button
-                                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text3)', padding: '2px 4px', borderRadius: 4, display: 'flex', alignItems: 'center' }}
-                                  onMouseEnter={e => { e.currentTarget.style.color = 'var(--accent)'; e.currentTarget.style.background = 'var(--accent-lt)'; }}
+                                  disabled={!!teamSelectedLocation}
+                                  title={teamSelectedLocation ? 'Switch to All Locations to add, rename, or delete programs' : undefined}
+                                  style={{ background: 'none', border: 'none', cursor: teamSelectedLocation ? 'not-allowed' : 'pointer', color: 'var(--text3)', padding: '2px 4px', borderRadius: 4, display: 'flex', alignItems: 'center', opacity: teamSelectedLocation ? 0.4 : 1 }}
+                                  onMouseEnter={e => { if (!teamSelectedLocation) { e.currentTarget.style.color = 'var(--accent)'; e.currentTarget.style.background = 'var(--accent-lt)'; } }}
                                   onMouseLeave={e => { e.currentTarget.style.color = 'var(--text3)'; e.currentTarget.style.background = 'none'; }}
                                   onClick={() => { setEditingCourse(pillar + '::' + course.name); setCourseNameInput(course.name); }}
                                 >
@@ -600,8 +720,10 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                   </svg>
                                 </button>
                                 <button
-                                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#fca5a5', padding: '2px 4px', borderRadius: 4, display: 'flex', alignItems: 'center' }}
-                                  onMouseEnter={e => { e.currentTarget.style.color = '#dc2626'; }}
+                                  disabled={!!teamSelectedLocation}
+                                  title={teamSelectedLocation ? 'Switch to All Locations to add, rename, or delete programs' : undefined}
+                                  style={{ background: 'none', border: 'none', cursor: teamSelectedLocation ? 'not-allowed' : 'pointer', color: '#fca5a5', padding: '2px 4px', borderRadius: 4, display: 'flex', alignItems: 'center', opacity: teamSelectedLocation ? 0.4 : 1 }}
+                                  onMouseEnter={e => { if (!teamSelectedLocation) { e.currentTarget.style.color = '#dc2626'; } }}
                                   onMouseLeave={e => { e.currentTarget.style.color = '#fca5a5'; }}
                                   onClick={() => {
                                     setConfirmModal({
@@ -610,7 +732,9 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                         const newData = { ...data };
                                         delete newData[course.name];
                                         setData(newData);
-                                        triggerSave(newData);
+                                        // Structural key removal across every user's entry,
+                                        // every location at once — never a per-location save.
+                                        updateCourseKeyInEntries({ oldName: course.name }).catch(() => {});
                                         deleteCourse(course.id)
                                           .then(() => refreshCourses())
                                           .catch(() => {});
@@ -632,14 +756,14 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                         ) : course.name}
                       </td>
                       {visibleStages.map(stage => {
-                        const val = data[course.name]?.[stage.name] || 0;
+                        const val = getCourseStageMap(course.name)[stage.name] || 0;
                         const inactive = editMode && course.active === false;
                         const isInquiry = stage.name === 'Inquiry';
 
                         if (isCalculatedStage(stage.name)) {
                           const calcValue = stage.name === 'Forecast'
-                            ? calcForecast(data[course.name])
-                            : calcVariance(data[course.name]);
+                            ? calcForecast(getCourseStageMap(course.name))
+                            : calcVariance(getCourseStageMap(course.name));
                           const display = calcValue === null ? '-'
                             : stage.name === 'Variance' ? `${calcValue}`
                             : calcValue;
@@ -705,7 +829,10 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                         }
 
                         if (isAdminOrManager) {
-                          if (editMode && (stage.name === 'Inquiry' || stage.name === 'Target')) {
+                          // Same rule as Target: direct Inquiry editing requires one specific
+                          // location selected, not "All Locations" — a save has to know which
+                          // location's branchId to scope to (see handleInput/triggerSave).
+                          if (editMode && stage.name === 'Inquiry' && !!teamSelectedLocation) {
                             // fall through to normal stepper rendering below
                           } else {
                             return (
@@ -713,6 +840,11 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                 <span style={{ fontFamily: 'var(--mono)', fontSize: 12, fontWeight: 600, color: 'var(--text)' }}>
                                   {val || '-'}
                                 </span>
+                                {editMode && stage.name === 'Inquiry' && !teamSelectedLocation && (
+                                  <div style={{ fontSize: 9, color: 'var(--text3)', marginTop: 2 }}>
+                                    Select a location to edit
+                                  </div>
+                                )}
                               </td>
                             );
                           }
@@ -744,7 +876,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                     className="entry-input"
                                     type="number"
                                     min="0"
-                                    value={data[course.name]?.[stage.name] || ''}
+                                    value={val || ''}
                                     placeholder="0"
                                     onChange={e => handleInput(course.name, stage.name, e.target.value)}
                                     readOnly={inquiryLocked}
@@ -796,8 +928,10 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                           </div>
                         ) : (
                           <button
-                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text3)', fontSize: 12, fontWeight: 600, padding: '2px 0', display: 'flex', alignItems: 'center', gap: 4, fontFamily: 'var(--font)' }}
-                            onMouseEnter={e => { e.currentTarget.style.color = 'var(--accent)'; }}
+                            disabled={!!teamSelectedLocation}
+                            title={teamSelectedLocation ? 'Switch to All Locations to add, rename, or delete programs' : undefined}
+                            style={{ background: 'none', border: 'none', cursor: teamSelectedLocation ? 'not-allowed' : 'pointer', color: 'var(--text3)', fontSize: 12, fontWeight: 600, padding: '2px 0', display: 'flex', alignItems: 'center', gap: 4, fontFamily: 'var(--font)', opacity: teamSelectedLocation ? 0.4 : 1 }}
+                            onMouseEnter={e => { if (!teamSelectedLocation) { e.currentTarget.style.color = 'var(--accent)'; } }}
                             onMouseLeave={e => { e.currentTarget.style.color = 'var(--text3)'; }}
                             onClick={() => { setAddingCoursePillar(pillar); setNewCourseName(''); }}
                           >+ Add Program</button>
@@ -822,15 +956,15 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                       };
                       if (stage.name === 'Forecast') {
                         const activeCourses = (coursesByPillar[pillar] || []).filter(c => c.active !== false);
-                        const total = activeCourses.reduce((a, c) => a + calcForecast(data[c.name] || {}), 0);
+                        const total = activeCourses.reduce((a, c) => a + calcForecast(getCourseStageMap(c.name)), 0);
                         return <td key={stage.name} style={{ ...totalTdBase, color: 'var(--text)' }}>{total}</td>;
                       }
                       if (stage.name === 'Variance') {
                         const activeCourses = (coursesByPillar[pillar] || []).filter(c => c.active !== false);
-                        const totalInquiry = activeCourses.reduce((a, c) => a + (data[c.name]?.['Inquiry'] || 0), 0);
+                        const totalInquiry = activeCourses.reduce((a, c) => a + (getCourseStageMap(c.name)['Inquiry'] || 0), 0);
                         const pv = totalInquiry === 0 ? null : (() => {
                           const totalStages = activeCourses.reduce((a, c) => {
-                            const d = data[c.name] || {};
+                            const d = getCourseStageMap(c.name);
                             return a + (d['Lead (Contacted)'] || 0) + (d['Lead Connected'] || 0) +
                               (d['Prospect'] || 0) + (d['Hot Prospect'] || 0) +
                               (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
@@ -874,15 +1008,15 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                   if (stage.name === 'Forecast') {
                     const total = PILLAR_LIST.reduce((a, p) =>
                       a + (coursesByPillar[p] || []).filter(c => c.active !== false)
-                        .reduce((b, c) => b + calcForecast(data[c.name] || {}), 0), 0);
+                        .reduce((b, c) => b + calcForecast(getCourseStageMap(c.name)), 0), 0);
                     return <td key={stage.name} style={grandTdStyle}>{total}</td>;
                   }
                   if (stage.name === 'Variance') {
                     const allCourses = PILLAR_LIST.flatMap(p => (coursesByPillar[p] || []).filter(c => c.active !== false));
-                    const totalInquiry = allCourses.reduce((a, c) => a + (data[c.name]?.['Inquiry'] || 0), 0);
+                    const totalInquiry = allCourses.reduce((a, c) => a + (getCourseStageMap(c.name)['Inquiry'] || 0), 0);
                     const gv = totalInquiry === 0 ? null : (() => {
                       const totalStages = allCourses.reduce((a, c) => {
-                        const d = data[c.name] || {};
+                        const d = getCourseStageMap(c.name);
                         return a + (d['Lead (Contacted)'] || 0) + (d['Lead Connected'] || 0) +
                           (d['Prospect'] || 0) + (d['Hot Prospect'] || 0) +
                           (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
@@ -956,6 +1090,39 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                   No locations yet — add one in Manage Locations.
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {personalLocationModalOpen && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setPersonalLocationModalOpen(false)}>
+          <div className="modal" style={{ maxWidth: 340 }}>
+            <div className="modal-header">
+              <span className="modal-title">Select Location</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setPersonalLocationModalOpen(false)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {personalLocations.map(b => (
+                <button
+                  key={b.id}
+                  onClick={() => { setPersonalSelectedLocation(b.id); setPersonalLocationModalOpen(false); }}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,
+                    border: 'none', cursor: 'pointer', fontSize: 13, fontFamily: 'var(--font)',
+                    background: personalSelectedLocation === b.id ? 'var(--accent-lt)' : 'transparent',
+                    color: personalSelectedLocation === b.id ? 'var(--accent)' : 'var(--text)',
+                    fontWeight: personalSelectedLocation === b.id ? 700 : 400,
+                  }}
+                >
+                  {b.name}
+                  {personalSelectedLocation === b.id && (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="20 6 9 17 4 12"/>
+                    </svg>
+                  )}
+                </button>
+              ))}
             </div>
           </div>
         </div>

@@ -1,6 +1,6 @@
 ﻿import { useState, useEffect, useRef } from 'react';
 import { PILLARS, PILLAR_LIST, PILLAR_COLORS, getStageColor, stageColorByName } from '../constants';
-import { getData } from '../api';
+import { getData, getCourseBranches } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
 function darkenColor(hex) {
@@ -381,12 +381,25 @@ function PillarPanel({ data, accessibleCourses, targets }) {
   );
 }
 
-export default function DashboardPage({ appUser, intake, stages, courses, targets, selectedCourseId, onCourseFilter }) {
+export default function DashboardPage({ appUser, intake, stages, courses, targets, selectedCourseId, onCourseFilter, branches }) {
   const { month, year } = intake;
   const isMobile = useIsMobile();
   const [data, setData]       = useState(emptyData());
   const [loading, setLoading] = useState(true);
   const dataRequestId = useRef(0);
+  // Personal location switcher — same pattern as EntryPage.jsx's personal view: only
+  // relevant/shown for a non-admin with 2+ locations. Defaults to the viewer's first
+  // assigned location; no cross-session persistence is needed.
+  const [personalSelectedLocation, setPersonalSelectedLocation] = useState(() => (appUser?.branchIds || [])[0] || null);
+  const [personalLocationModalOpen, setPersonalLocationModalOpen] = useState(false);
+  const [locationCourseIds, setLocationCourseIds] = useState(null);
+
+  const activeBranches = (branches || [])
+    .filter(b => b.active !== false)
+    .sort((a, b) => a.order - b.order);
+  // Only the viewer's OWN locations (not every branch in the system) — this is "my own work".
+  const personalLocations = activeBranches.filter(b => (appUser?.branchIds || []).includes(b.id));
+  const personalLocationName = activeBranches.find(b => b.id === personalSelectedLocation)?.name || '';
 
   useEffect(() => {
     if (!appUser?.email) return;
@@ -400,9 +413,34 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
       .finally(() => { if (requestId === dataRequestId.current) setLoading(false); });
   }, [appUser?.email, year, month]);
 
+  // The location switcher modal has no input field of its own to hang an Escape onKeyDown
+  // off of, so it gets its own listener instead.
+  useEffect(() => {
+    if (!personalLocationModalOpen) return;
+    const handler = e => { if (e.key === 'Escape') setPersonalLocationModalOpen(false); };
+    document.addEventListener('keydown', handler);
+    return () => document.removeEventListener('keydown', handler);
+  }, [personalLocationModalOpen]);
+
+  // Row structure (which courses appear at all) comes from funnel-course-branches for the
+  // switcher's selected location — admins get no restriction here (their own separate
+  // entered-data heuristic below already scopes their view).
+  useEffect(() => {
+    if (appUser?.role === 'admin' || !personalSelectedLocation) { setLocationCourseIds(null); return; }
+    getCourseBranches({ branchId: personalSelectedLocation })
+      .then(res => {
+        setLocationCourseIds(new Set((res || []).filter(cb => cb.active === true).map(cb => cb.courseId)));
+      })
+      .catch(() => setLocationCourseIds(new Set()));
+  }, [appUser?.role, personalSelectedLocation]);
+
+  // Scopes to whichever single location the switcher is on (or the viewer's only location,
+  // or none if they have none assigned) — never a union across locations. With exactly 1
+  // location, personalSelectedLocation IS that location, so this naturally collapses to
+  // "show that location's courses" with no special-casing needed.
   const userCourseIds = appUser?.role === 'admin'
     ? null
-    : (appUser?.courses || []);
+    : (appUser?.coursesByBranch?.[personalSelectedLocation] || []);
 
   const adminEnteredCourseNames = appUser?.role === 'admin'
     ? Object.keys(data).filter(courseName =>
@@ -418,6 +456,7 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
       if (adminEnteredCourseNames !== null && adminEnteredCourseNames.length === 0) return false;
     } else {
       if (userCourseIds !== null && !userCourseIds.includes(c.id)) return false;
+      if (locationCourseIds !== null && !locationCourseIds.has(c.id)) return false;
     }
     if (selectedCourseId && c.id !== selectedCourseId) return false;
     return true;
@@ -489,6 +528,25 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
             <div className="page-subtitle">{appUser?.name} · {month} {year} intake</div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
+            {appUser?.role !== 'admin' && personalLocations.length > 1 && (
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => setPersonalLocationModalOpen(true)}
+                style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
+                  <circle cx="12" cy="10" r="3"/>
+                </svg>
+                {personalLocationName}
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="17 1 21 5 17 9"/>
+                  <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+                  <polyline points="7 23 3 19 7 15"/>
+                  <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+                </svg>
+              </button>
+            )}
             {selectedCourseId && (
               <button
                 className="btn btn-secondary btn-sm"
@@ -518,7 +576,9 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
             {(courses || [])
               .filter(c => {
                 if (appUser?.role !== 'admin') {
-                  return c.active !== false && (userCourseIds === null || userCourseIds.includes(c.id));
+                  return c.active !== false
+                    && (userCourseIds === null || userCourseIds.includes(c.id))
+                    && (locationCourseIds === null || locationCourseIds.has(c.id));
                 }
                 return c.active !== false && adminEnteredCourseNames?.includes(c.name);
               })
@@ -580,6 +640,39 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
         <CourseSummary data={data} accessibleCourses={accessibleCourses} targets={targets} />
 
       </div>
+      {personalLocationModalOpen && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setPersonalLocationModalOpen(false)}>
+          <div className="modal" style={{ maxWidth: 340 }}>
+            <div className="modal-header">
+              <span className="modal-title">Select Location</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setPersonalLocationModalOpen(false)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {personalLocations.map(b => (
+                <button
+                  key={b.id}
+                  onClick={() => { setPersonalSelectedLocation(b.id); setPersonalLocationModalOpen(false); }}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,
+                    border: 'none', cursor: 'pointer', fontSize: 13, fontFamily: 'var(--font)',
+                    background: personalSelectedLocation === b.id ? 'var(--accent-lt)' : 'transparent',
+                    color: personalSelectedLocation === b.id ? 'var(--accent)' : 'var(--text)',
+                    fontWeight: personalSelectedLocation === b.id ? 700 : 400,
+                  }}
+                >
+                  {b.name}
+                  {personalSelectedLocation === b.id && (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="20 6 9 17 4 12"/>
+                    </svg>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
