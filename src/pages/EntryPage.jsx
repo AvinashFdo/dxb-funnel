@@ -66,6 +66,13 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [localTargets, setLocalTargets]             = useState({});
   const [teamUsers, setTeamUsers]                   = useState([]);
   const [locationCourseIds, setLocationCourseIds]   = useState(null);
+  // Every location's active course-branch pairs (key: "courseId#branchId"), independent of
+  // whichever single location the switcher currently shows. Used ONLY by the "All Locations"
+  // aggregation below to decide whether a specific location's contribution to a course's
+  // combined total should count — NOT for row visibility (locationCourseIds, above, already
+  // handles that correctly and is untouched). Team View only; personal view has no "All
+  // Locations" aggregate to compute.
+  const [allCourseBranchActive, setAllCourseBranchActive] = useState(new Set());
   const [locationModalOpen, setLocationModalOpen]   = useState(false);
   // Personal view's own location switcher — only relevant/shown for a person with 2+
   // locations (someone with 0 or 1 gets no switcher, see personalLocations below). Defaults
@@ -186,6 +193,18 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
       .catch(() => setLocationCourseIds(new Set()));
   }, [isAdminOrManager, teamSelectedLocation, personalSelectedLocation]);
 
+  // Unfiltered by branchId — every course-branch row system-wide, so "All Locations"
+  // aggregation (below) can check any location's active flag while summing, regardless of
+  // which single location the switcher happens to be on right now.
+  useEffect(() => {
+    if (!isAdminOrManager) return;
+    getCourseBranches({})
+      .then(res => {
+        setAllCourseBranchActive(new Set((res || []).filter(cb => cb.active === true).map(cb => `${cb.courseId}#${cb.branchId}`)));
+      })
+      .catch(() => setAllCourseBranchActive(new Set()));
+  }, [isAdminOrManager]);
+
   useEffect(() => {
     if (!appUser?.email) return;
     setLoading(true);
@@ -195,6 +214,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
         .then(res => {
           if (requestId !== dataRequestId.current) return; // superseded by a newer fetch
           const agg = {};
+          const courseIdByName = new Map((courses || []).map(c => [c.name, c.id]));
           Object.entries(res || {}).forEach(([email, entry]) => {
             const userRecord = teamUsers.find(u => u.email === email);
             // A specific pill: user must be assigned to that location, scoped to only
@@ -226,9 +246,19 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
             Object.entries(payload).forEach(([course, byBranch]) => {
               if (!allowedCourseNames.has(course)) return;
               if (!agg[course]) agg[course] = {};
+              // "All Locations" only counts a branch's numbers toward this course's combined
+              // total while that specific course+location pair is CURRENTLY active in
+              // funnel-course-branches — a location where the course has been switched off
+              // contributes zero, even though the course itself stays globally active and
+              // still appears as a row (see allCourseBranchActive above). A specific
+              // location's own sum is untouched: it reads only that one branchId's numbers
+              // directly, already correctly gated at the row level by locationCourseIds.
+              const courseId = courseIdByName.get(course);
               const stageMaps = teamSelectedLocation
                 ? [byBranch?.[teamSelectedLocation] || {}]
-                : Object.values(byBranch || {});
+                : Object.entries(byBranch || {})
+                    .filter(([branchId]) => courseId && allCourseBranchActive.has(`${courseId}#${branchId}`))
+                    .map(([, stageMap]) => stageMap);
               stageMaps.forEach(stageMap => {
                 Object.entries(stageMap).forEach(([stage, val]) => {
                   agg[course][stage] = (agg[course][stage] || 0) + (val || 0);
@@ -249,7 +279,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
         .catch(() => { if (requestId === dataRequestId.current) setData({}); })
         .finally(() => { if (requestId === dataRequestId.current) setLoading(false); });
     }
-  }, [appUser?.email, isAdminOrManager, year, month, teamSelectedLocation, teamUsers, courses]);
+  }, [appUser?.email, isAdminOrManager, year, month, teamSelectedLocation, teamUsers, courses, allCourseBranchActive]);
 
   // isAdminOrManager/personalSelectedLocation are captured in this closure at the moment
   // triggerSave is CALLED (synchronously, from the same keystroke/click that built newData) —
@@ -335,13 +365,16 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   };
 
   // With a specific location selected, a target is read/written scoped to that location
-  // (courseId#branchId#intake). With "All Locations", Target is a read-only sum across
-  // every location-tagged row for that course — legacy rows with no branchId are excluded
-  // from that sum (see task discussion — flagged in summary, not yet a final decision).
+  // (courseId#branchId#intake). With "All Locations", Target is a read-only sum across every
+  // location-tagged row for that course — legacy rows with no branchId are excluded from that
+  // sum, and (reusing the exact same allCourseBranchActive Set the entry-data aggregation
+  // above uses, not a separate implementation) a row only counts while that course+location
+  // pair is currently active in Course Availability — a location whose availability for this
+  // course has been switched off contributes zero, same rule as the entry-data sum.
   const getCourseTarget = (courseId) => {
     if (!teamSelectedLocation) {
       return (targets || [])
-        .filter(t => t.courseId === courseId && t.branchId != null)
+        .filter(t => t.courseId === courseId && t.branchId != null && allCourseBranchActive.has(`${courseId}#${t.branchId}`))
         .reduce((sum, t) => sum + (t.target || 0), 0);
     }
     const key = `${courseId}#${teamSelectedLocation}`;
@@ -684,28 +717,37 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                               <span style={{ color: course.active === false ? 'var(--text3)' : 'var(--text)' }}>{course.name}</span>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                                <button
-                                  title={course.active === false ? 'Activate program' : 'Deactivate program'}
-                                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: course.active === false ? 'var(--text3)' : 'var(--accent)', padding: '2px 4px', borderRadius: 4, display: 'flex', alignItems: 'center' }}
-                                  onClick={() => {
-                                    updateCourse(course.id, { active: !course.active })
-                                      .then(() => refreshCourses())
-                                      .catch(() => {});
-                                  }}
-                                >
-                                  {course.active === false ? (
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
-                                      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
-                                      <line x1="1" y1="1" x2="23" y2="23"/>
-                                    </svg>
-                                  ) : (
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                                      <circle cx="12" cy="12" r="3"/>
-                                    </svg>
-                                  )}
-                                </button>
+                                {/* Activate/deactivate controls the course's GLOBAL existence
+                                    (funnel-courses' active flag) — it has no per-location
+                                    meaning, so it's hidden entirely (not just disabled, unlike
+                                    rename/delete below) outside "All Locations". Per-location
+                                    availability is managed exclusively via AdminPage's Course
+                                    Availability picker (funnel-course-branches); Team Entry's
+                                    edit mode never writes to that table. */}
+                                {!teamSelectedLocation && (
+                                  <button
+                                    title={course.active === false ? 'Activate program' : 'Deactivate program'}
+                                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: course.active === false ? 'var(--text3)' : 'var(--accent)', padding: '2px 4px', borderRadius: 4, display: 'flex', alignItems: 'center' }}
+                                    onClick={() => {
+                                      updateCourse(course.id, { active: !course.active })
+                                        .then(() => refreshCourses())
+                                        .catch(() => {});
+                                    }}
+                                  >
+                                    {course.active === false ? (
+                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+                                        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+                                        <line x1="1" y1="1" x2="23" y2="23"/>
+                                      </svg>
+                                    ) : (
+                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                      </svg>
+                                    )}
+                                  </button>
+                                )}
                                 <button
                                   disabled={!!teamSelectedLocation}
                                   title={teamSelectedLocation ? 'Switch to All Locations to add, rename, or delete programs' : undefined}
