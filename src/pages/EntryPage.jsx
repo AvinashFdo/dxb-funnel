@@ -52,6 +52,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [saveStatus, setSave]   = useState('idle'); // idle | saving | saved | error
   const saveTimer               = useRef(null);
   const targetSaveTimer         = useRef(null);
+  const inquirySaveTimer        = useRef(null);
   const [loading, setLoading]   = useState(true);
   const [editMode, setEditMode]               = useState(false);
   const [stageModal, setStageModal]           = useState(null);
@@ -65,6 +66,32 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [newCourseName, setNewCourseName]           = useState('');
   const [localTargets, setLocalTargets]             = useState({});
   const [teamUsers, setTeamUsers]                   = useState([]);
+  // Raw per-user payload for the currently-viewed intake — the same response the aggregation
+  // effect below already fetches via getTeamData(year, month), just also kept as-is (not
+  // summed) so Team View's Inquiry edit can look up ONE SPECIFIC person's own individual
+  // number (see getInquiryEditCandidates/writeInquiryForPerson) without a second fetch.
+  const [teamRawData, setTeamRawData]               = useState({});
+  // Mirrors teamRawData, always current — read from HERE (not the teamRawData state variable
+  // directly) whenever a value is needed at the moment an Inquiry edit actually resolves and
+  // writes. The modal path's resolve callback is a closure created back at the ORIGINAL click's
+  // render and can be invoked much later (once the admin picks a candidate); reading teamRawData
+  // directly there would read whatever it was AT CLICK TIME, not the freshest value at the
+  // moment of the actual write — this ref eliminates that staleness by construction.
+  const teamRawDataRef = useRef({});
+  useEffect(() => { teamRawDataRef.current = teamRawData; }, [teamRawData]);
+  // { key: "${courseName}#${branchId}", email } | null — the ONE cell (if any) currently in
+  // "person view": while set, that cell displays and edits the named person's OWN real
+  // Inquiry number instead of the combined aggregate, and every other cell keeps showing the
+  // aggregate as normal. Set on resolution (auto for 1 candidate, or via the modal for 2+);
+  // cleared when focus leaves that cell's stepper/input group (see the onBlur handler in the
+  // render below) or the viewed location/intake changes (see the effect below) — so rapid
+  // successive +/- clicks or typed edits on the SAME cell reuse it without reopening the
+  // modal, but navigating away reverts the cell to the aggregate view.
+  const [activeInquiryEdit, setActiveInquiryEdit] = useState(null);
+  // { courseName, branchId, candidates: [{email,name}], resolve(email) } | null — resolve is
+  // called with the picked candidate's email; closing the modal without picking calls nothing,
+  // so no edit happens on cancel.
+  const [inquiryPersonModal, setInquiryPersonModal] = useState(null);
   const [locationCourseIds, setLocationCourseIds]   = useState(null);
   const locationCourseIdsRequestId = useRef(0);
   // Which location the CURRENT locationCourseIds Set was actually fetched for — unlike
@@ -370,6 +397,11 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
             });
           });
           setData(agg);
+          // Raw, unscoped by current course/location assignment — deliberately kept separate
+          // from agg above, since candidate resolution for Team View's Inquiry edit needs to
+          // find a person's data even if they've since been reassigned away from this
+          // course+location (agg would silently exclude them).
+          setTeamRawData(res || {});
         })
         .catch(() => { if (requestId === dataRequestId.current) setData({}); })
         .finally(() => { if (requestId === dataRequestId.current) setLoading(false); });
@@ -384,6 +416,14 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     }
   }, [appUser?.email, isAdminOrManager, year, month, teamSelectedLocation, teamUsers, courses, allCourseBranchActive]);
 
+  // The active "person view" cell (see activeInquiryEdit above) shouldn't silently carry over
+  // to a different location or intake — the onBlur handler in the render below is the primary
+  // way this clears (navigating away from the cell), this is just a safety net for the cases
+  // that don't involve a DOM focus change at all (switching location or intake programmatically).
+  useEffect(() => {
+    setActiveInquiryEdit(null);
+  }, [teamSelectedLocation, year, month]);
+
   // isAdminOrManager/personalSelectedLocation are captured in this closure at the moment
   // triggerSave is CALLED (synchronously, from the same keystroke/click that built newData) —
   // not 800ms later when the debounced request actually fires. So if someone edits a Dubai
@@ -391,25 +431,17 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   // elapses, the save still correctly lands on Dubai (whatever was active when the edit was
   // made), never silently retargeting to whatever location happens to be active by the time
   // the network call fires.
-  // saveOverride, when passed, replaces the default save entirely — used by Team View's
-  // direct Inquiry edit (see handleInput) to send a narrow single-course/single-stage payload
-  // instead of the whole aggregate `newData`. Every other caller (handleAddCourse, course
-  // rename/delete) passes no override and keeps the exact pre-Stage-5 behavior: saveData with
-  // no branchId. That call now 400s against the real backend (putDataEntry requires branchId
-  // on every write) — a known, deliberately deferred consequence of Stage 5, not something
-  // fixed here; see structural course actions in the summary.
-  const triggerSave = (newData, saveOverride) => {
+  // Personal view only now — Team View's Inquiry edit no longer goes through here at all (see
+  // resolveAndApplyInquiryEdit/writeInquiryForPerson below). It used to, via a saveOverride
+  // that wrote to `appUser.email` — a real, always-wrong bug: that's the ADMIN'S OWN dxb-funnel
+  // entry, never whichever rep(s) actually have data for the course+location being edited. That
+  // whole path is replaced, not just patched, by the person-aware resolution below.
+  const triggerSave = (newData) => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
     setSave('saving');
     saveTimer.current = setTimeout(async () => {
       try {
-        if (saveOverride) {
-          await saveOverride();
-        } else if (isAdminOrManager) {
-          await saveData(appUser.email, year, month, newData);
-        } else {
-          await saveData(appUser.email, year, month, buildLocationPayload(newData, personalSelectedLocation), personalSelectedLocation);
-        }
+        await saveData(appUser.email, year, month, buildLocationPayload(newData, personalSelectedLocation), personalSelectedLocation);
         setSave('saved');
         setTimeout(() => setSave('idle'), 2000);
       } catch {
@@ -421,19 +453,139 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const handleInput = (course, stage, value) => {
     const n = Math.max(0, parseInt(value) || 0);
     setData(prev => {
-      const next = isAdminOrManager
-        ? { ...prev, [course]: { ...prev[course], [stage]: n } }
-        : { ...prev, [course]: { ...prev[course], [personalSelectedLocation]: { ...prev[course]?.[personalSelectedLocation], [stage]: n } } };
-      // Team View's direct edit (only reachable for the Inquiry stage — see the
-      // isAdminOrManager fallthrough gate below) writes a narrow payload scoped to the active
-      // location's branchId for this specific admin's own email, matching putDataEntry's
-      // merge contract — never the whole aggregate `next`, which would otherwise merge
-      // summed-across-reps numbers into this admin's own personal dxb-funnel entry.
-      const saveOverride = isAdminOrManager
-        ? () => saveData(appUser.email, year, month, { [course]: { [stage]: n } }, teamSelectedLocation)
-        : undefined;
-      triggerSave(next, saveOverride);
+      const next = { ...prev, [course]: { ...prev[course], [personalSelectedLocation]: { ...prev[course]?.[personalSelectedLocation], [stage]: n } } };
+      triggerSave(next);
       return next;
+    });
+  };
+
+  // ── Team View's Inquiry edit: person-aware, not just course+location-aware ─────────────────
+  // Whichever course row is being displayed sums every contributing rep's own Inquiry number
+  // for this location — but a WRITE has to land on exactly one specific person's dxb-funnel
+  // entry. courseIdByName translates a course NAME (payload's key) to its id, needed to check
+  // a user's coursesByBranch (which is id-keyed).
+  const courseIdByName = new Map((courses || []).map(c => [c.name, c.id]));
+
+  // Every user who should be offered as an edit target for courseName+branchId: currently
+  // assigned there (per coursesByBranch), OR has any real non-zero Inquiry-stage data there
+  // for the CURRENTLY VIEWED intake specifically (even if no longer assigned — e.g.
+  // reassigned or resigned since entering it). Deliberately scoped to teamRawData (this
+  // intake's raw per-user payload, not the current-assignment-scoped aggregate `data`) so a
+  // reassigned rep's existing number for THIS intake stays reachable/editable.
+  const getInquiryEditCandidates = (courseName, branchId) => {
+    const courseId = courseIdByName.get(courseName);
+    const assignedEmails = teamUsers
+      .filter(u => (u.coursesByBranch?.[branchId] || []).includes(courseId))
+      .map(u => u.email);
+    const dataEmails = Object.entries(teamRawData)
+      .filter(([, entry]) => {
+        const stageMap = entry?.payload?.[courseName]?.[branchId];
+        return stageMap && Object.values(stageMap).some(v => (v || 0) !== 0);
+      })
+      .map(([email]) => email);
+    const emails = new Set([...assignedEmails, ...dataEmails]);
+    return [...emails]
+      .map(email => ({ email, name: teamUsers.find(u => u.email === email)?.name || email }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  };
+
+  // Writes ONE specific person's own Inquiry number — never the displayed aggregate — via a
+  // dedicated debounce timer (inquirySaveTimer), kept separate from triggerSave/saveTimer
+  // above (personal view's own save path) so the two never contend over the same timeout.
+  // computeNext(currentValue) => nextValue is called with that person's CURRENT number read
+  // from teamRawDataRef (always fresh — see the ref's own comment above), so the value used is
+  // whatever is true right now, at the moment this function actually runs — never a number
+  // captured earlier by some other closure.
+  const writeInquiryForPerson = (email, courseName, branchId, computeNext) => {
+    const oldPersonValue = teamRawDataRef.current[email]?.payload?.[courseName]?.[branchId]?.['Inquiry'] || 0;
+    const n = Math.max(0, computeNext(oldPersonValue));
+    // Optimistic: replace only THIS person's share of the displayed aggregate, leaving every
+    // other contributing person's number untouched — a plain `data[course].Inquiry = n` would
+    // be wrong the moment 2+ people share this course+location, which is exactly the bug this
+    // whole feature exists to fix.
+    setData(prev => ({
+      ...prev,
+      [courseName]: { ...prev[courseName], Inquiry: Math.max(0, (prev[courseName]?.Inquiry || 0) - oldPersonValue + n) },
+    }));
+    setTeamRawData(prev => ({
+      ...prev,
+      [email]: {
+        ...prev[email],
+        payload: {
+          ...prev[email]?.payload,
+          [courseName]: {
+            ...prev[email]?.payload?.[courseName],
+            [branchId]: { ...prev[email]?.payload?.[courseName]?.[branchId], Inquiry: n },
+          },
+        },
+      },
+    }));
+    setSave('saving');
+    if (inquirySaveTimer.current) clearTimeout(inquirySaveTimer.current);
+    inquirySaveTimer.current = setTimeout(async () => {
+      try {
+        await saveData(email, year, month, { [courseName]: { Inquiry: n } }, branchId);
+        setSave('saved');
+        setTimeout(() => setSave('idle'), 2000);
+      } catch {
+        setSave('error');
+      }
+    }, 800);
+  };
+
+  // Resolves WHICH person a cell's edit applies to, then calls onResolved(email) — but ONLY for
+  // the cases where the person is already unambiguous: an already-active cell, or exactly 1
+  // candidate. For the 2+ candidate case, the click/keystroke that triggered this resolution is
+  // treated as a pure "reveal" request — the modal's pick sets activeInquiryEdit so the cell
+  // switches to showing that person's real, UNCHANGED value, but onResolved is deliberately
+  // never called, so whatever change was originally requested is discarded. The admin sees the
+  // person's current number and must interact again (now routed through the already-active
+  // branch above) to actually change it. Both the stepper and the typed-input path (below) call
+  // this exact same function — there is no separate/duplicate resolution logic for either.
+  const resolveInquiryEditPerson = (courseName, branchId, onResolved) => {
+    const key = `${courseName}#${branchId}`;
+    if (activeInquiryEdit?.key === key) {
+      onResolved(activeInquiryEdit.email);
+      return;
+    }
+    const candidates = getInquiryEditCandidates(courseName, branchId);
+    if (candidates.length === 0) {
+      return; // nothing to edit — the UI disables this case
+    }
+    if (candidates.length === 1) {
+      setActiveInquiryEdit({ key, email: candidates[0].email });
+      onResolved(candidates[0].email);
+      return;
+    }
+    setInquiryPersonModal({
+      courseName,
+      branchId,
+      candidates,
+      // Reveal only — the click/keystroke that opened this modal is discarded here. Picking a
+      // person just switches the cell into "person view" showing their current value; a second,
+      // separate interaction (now hitting the already-active branch above) is what actually
+      // applies a change.
+      resolve: (email) => {
+        setActiveInquiryEdit({ key, email });
+      },
+    });
+  };
+
+  // Stepper: adds/subtracts delta directly against the resolved person's OWN current Inquiry
+  // number, read fresh at write time (see writeInquiryForPerson) — no aggregate-delta math at
+  // all, per the "edit their real value directly" requirement.
+  const applyInquiryStep = (courseName, branchId, delta) => {
+    resolveInquiryEditPerson(courseName, branchId, (email) => {
+      writeInquiryForPerson(email, courseName, branchId, current => current + delta);
+    });
+  };
+
+  // Typed input: sets the resolved person's OWN Inquiry number to exactly the typed value —
+  // again, no reference to the aggregate, and going through the identical
+  // resolveInquiryEditPerson/writeInquiryForPerson pair the stepper uses above.
+  const applyInquiryTyped = (courseName, branchId, typedValue) => {
+    resolveInquiryEditPerson(courseName, branchId, (email) => {
+      writeInquiryForPerson(email, courseName, branchId, () => typedValue);
     });
   };
 
@@ -1013,20 +1165,61 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                         // grayed-out button with no visible reason invites confusion for a BD rep;
                         // just showing +/value without it reads as "this number only goes up" on its own.
                         const inquiryIncreaseOnly = isInquiry && !isAdminOrManager;
+                        // Reaching this shared render with isAdminOrManager true only ever
+                        // happens for the Inquiry stage, in edit mode, with a specific location
+                        // selected (see the gate above) — so isAdminOrManager alone identifies
+                        // Team View's person-aware Inquiry edit here.
+                        const isTeamInquiryEdit = isAdminOrManager;
+                        const inquiryCellKey = `${course.name}#${teamSelectedLocation}`;
+                        const inquiryCandidates = isTeamInquiryEdit ? getInquiryEditCandidates(course.name, teamSelectedLocation) : [];
+                        const inquiryNoCandidates = isTeamInquiryEdit && inquiryCandidates.length === 0;
+                        const inquiryLocked = inquiryIncreaseOnly || inquiryNoCandidates;
+                        // While THIS specific cell is the one actively being edited (see
+                        // activeInquiryEdit above), show and edit that person's own real
+                        // number instead of the combined aggregate; every other cell — and
+                        // this one too, once the admin navigates away — keeps showing val
+                        // (the aggregate), exactly like normal Team Entry viewing.
+                        const inquiryActiveEmail = isTeamInquiryEdit && activeInquiryEdit?.key === inquiryCellKey ? activeInquiryEdit.email : null;
+                        const cellVal = inquiryActiveEmail
+                          ? (teamRawData[inquiryActiveEmail]?.payload?.[course.name]?.[teamSelectedLocation]?.['Inquiry'] || 0)
+                          : val;
+                        const handleMinus = () => {
+                          if (isTeamInquiryEdit) applyInquiryStep(course.name, teamSelectedLocation, -1);
+                          else handleInput(course.name, stage.name, val - 1);
+                        };
+                        const handlePlus = () => {
+                          if (isTeamInquiryEdit) applyInquiryStep(course.name, teamSelectedLocation, 1);
+                          else handleInput(course.name, stage.name, val + 1);
+                        };
+                        const handleTyped = (raw) => {
+                          if (isTeamInquiryEdit) applyInquiryTyped(course.name, teamSelectedLocation, parseInt(raw) || 0);
+                          else handleInput(course.name, stage.name, raw);
+                        };
+                        // Leaving this cell's stepper/input group entirely (not just moving
+                        // focus between the minus button, input, and plus button, which are
+                        // all inside this same wrapper) reverts it to aggregate view.
+                        const handleGroupBlur = isTeamInquiryEdit ? (e) => {
+                          if (!e.currentTarget.contains(e.relatedTarget)) {
+                            setActiveInquiryEdit(prev => (prev?.key === inquiryCellKey ? null : prev));
+                          }
+                        } : undefined;
                         return (
                           <td key={stage.name}>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <div
+                              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                              onBlur={handleGroupBlur}
+                            >
                               {!inquiryIncreaseOnly && (
                                 <button
-                                  onClick={() => handleInput(course.name, stage.name, val - 1)}
+                                  onClick={handleMinus}
                                   style={{
                                     width: 24, height: 28, background: 'var(--surface2)',
                                     border: '1px solid var(--border)', borderRadius: '4px 0 0 4px',
                                     cursor: 'pointer', fontSize: 14, color: 'var(--text2)',
                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                                     lineHeight: 1, userSelect: 'none',
-                                    opacity: (val === 0 || inactive) ? 0.4 : 1,
-                                    pointerEvents: (val === 0 || inactive) ? 'none' : 'auto',
+                                    opacity: (cellVal === 0 || inactive || inquiryNoCandidates) ? 0.4 : 1,
+                                    pointerEvents: (cellVal === 0 || inactive || inquiryNoCandidates) ? 'none' : 'auto',
                                   }}
                                   onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
                                   onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
@@ -1036,28 +1229,38 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                 className="entry-input"
                                 type="number"
                                 min="0"
-                                value={val || ''}
+                                value={cellVal || ''}
                                 placeholder="0"
-                                onChange={e => handleInput(course.name, stage.name, e.target.value)}
-                                readOnly={inquiryIncreaseOnly}
-                                disabled={inquiryIncreaseOnly}
-                                style={{ width: 44, borderRadius: inquiryIncreaseOnly ? '4px 0 0 4px' : 0, borderLeft: inquiryIncreaseOnly ? undefined : 'none', borderRight: 'none', textAlign: 'center', cursor: inquiryIncreaseOnly ? 'default' : undefined, background: inquiryIncreaseOnly ? 'var(--surface2)' : undefined, opacity: inquiryIncreaseOnly ? 1 : undefined }}
+                                onChange={e => handleTyped(e.target.value)}
+                                readOnly={inquiryLocked}
+                                disabled={inquiryLocked}
+                                style={{ width: 44, borderRadius: inquiryIncreaseOnly ? '4px 0 0 4px' : 0, borderLeft: inquiryIncreaseOnly ? undefined : 'none', borderRight: 'none', textAlign: 'center', cursor: inquiryLocked ? 'default' : undefined, background: inquiryLocked ? 'var(--surface2)' : undefined, opacity: inquiryIncreaseOnly ? 1 : undefined }}
                               />
                               <button
-                                onClick={() => handleInput(course.name, stage.name, val + 1)}
+                                onClick={handlePlus}
                                 style={{
                                   width: 24, height: 28, background: 'var(--surface2)',
                                   border: '1px solid var(--border)', borderRadius: '0 4px 4px 0',
                                   cursor: 'pointer', fontSize: 14, color: 'var(--text2)',
                                   display: 'flex', alignItems: 'center', justifyContent: 'center',
                                   lineHeight: 1, userSelect: 'none',
-                                  opacity: inactive ? 0.5 : 1,
-                                  pointerEvents: inactive ? 'none' : 'auto',
+                                  opacity: (inactive || inquiryNoCandidates) ? 0.5 : 1,
+                                  pointerEvents: (inactive || inquiryNoCandidates) ? 'none' : 'auto',
                                 }}
                                 onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
                                 onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
                               >+</button>
                             </div>
+                            {inquiryNoCandidates && (
+                              <div style={{ fontSize: 9, color: 'var(--text3)', marginTop: 2, textAlign: 'center' }}>
+                                No one assigned or has data here
+                              </div>
+                            )}
+                            {inquiryActiveEmail && (
+                              <div style={{ fontSize: 9, color: 'var(--accent)', marginTop: 2, textAlign: 'center' }}>
+                                Editing {teamUsers.find(u => u.email === inquiryActiveEmail)?.name || inquiryActiveEmail}
+                              </div>
+                            )}
                           </td>
                         );
                       })}
@@ -1279,6 +1482,37 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                       <polyline points="20 6 9 17 4 12"/>
                     </svg>
                   )}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {inquiryPersonModal && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setInquiryPersonModal(null)}>
+          <div className="modal" style={{ maxWidth: 340 }}>
+            <div className="modal-header">
+              <span className="modal-title">Who does this edit apply to?</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setInquiryPersonModal(null)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ fontSize: 12, color: 'var(--text2)', marginBottom: 4 }}>
+                {inquiryPersonModal.courseName} — multiple people have data at this location
+              </div>
+              {inquiryPersonModal.candidates.map(c => (
+                <button
+                  key={c.email}
+                  onClick={() => { inquiryPersonModal.resolve(c.email); setInquiryPersonModal(null); }}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,
+                    border: 'none', cursor: 'pointer', fontSize: 13, fontFamily: 'var(--font)',
+                    background: 'transparent', color: 'var(--text)',
+                  }}
+                  onMouseEnter={e => { e.currentTarget.style.background = 'var(--accent-lt)'; }}
+                  onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
+                >
+                  {c.name}
                 </button>
               ))}
             </div>
