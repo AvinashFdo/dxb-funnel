@@ -1,6 +1,6 @@
-﻿import React, { useState, useEffect, useRef } from 'react';
-import { PILLAR_LIST, PILLAR_COLORS, stageColorByName } from '../constants';
-import { getData, saveData, addStage, updateStage, deleteStage, addCourse, updateCourse, deleteCourse, updateCourseKeyInEntries, setTarget, getTeamData, getUsers, getCourseBranches } from '../api';
+﻿import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { PILLAR_LIST, PILLAR_COLORS, stageColorByName, isIntakeAtOrAfter } from '../constants';
+import { getData, saveData, addStage, updateStage, deleteStage, addCourse, updateCourse, deleteCourse, updateCourseKeyInEntries, setTarget, getTeamData, getUsers, getCourseBranches, getCoursesWithData } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
 const CALCULATED_STAGES = ['Forecast', 'Variance'];
@@ -66,13 +66,42 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [localTargets, setLocalTargets]             = useState({});
   const [teamUsers, setTeamUsers]                   = useState([]);
   const [locationCourseIds, setLocationCourseIds]   = useState(null);
-  // Every location's active course-branch pairs (key: "courseId#branchId"), independent of
-  // whichever single location the switcher currently shows. Used ONLY by the "All Locations"
-  // aggregation below to decide whether a specific location's contribution to a course's
-  // combined total should count — NOT for row visibility (locationCourseIds, above, already
-  // handles that correctly and is untouched). Team View only; personal view has no "All
-  // Locations" aggregate to compute.
-  const [allCourseBranchActive, setAllCourseBranchActive] = useState(new Set());
+  const locationCourseIdsRequestId = useRef(0);
+  // Which location the CURRENT locationCourseIds Set was actually fetched for — unlike
+  // AdminPage.jsx's courseBranches (an array of raw {courseId, branchId, active} rows, where
+  // each lookup can cross-check cb.branchId directly), locationCourseIds collapses to a bare
+  // Set<courseId> with no per-item branchId left to check. This ref carries that provenance
+  // instead, so the one consumer (coursesByPillar's filter) can still verify the Set it's
+  // about to trust actually belongs to the currently selected location, not a stale one.
+  const locationCourseIdsForRef = useRef(null);
+  // Map<courseId, disabledFrom | null> for the CURRENTLY selected location's course-branch
+  // rows — populated from the exact same fetch/response as locationCourseIds above (no extra
+  // API call), since GET /course-branches already returns disabledFrom once set. Built from
+  // EVERY row returned, not just active ones — disabledFrom is the real source of truth for
+  // intake-scoped visibility independent of the active convenience flag (see coursesByPillar's
+  // filter below). Shares locationCourseIds' provenance guarantee: both are set together in
+  // the same fetch callback, so locationCourseIdsValid covers this map too.
+  const [locationCourseDisabledFrom, setLocationCourseDisabledFrom] = useState(new Map());
+  // Every course-branch row system-wide (raw, unfiltered by branchId or active/disabledFrom),
+  // independent of whichever single location the switcher currently shows. Fetched once, not
+  // recomputed per intake — allCourseBranchActive (below) derives the actual "does this pair
+  // currently contribute" answer from these raw rows + whatever intake is currently being
+  // viewed, so switching intake doesn't need a refetch, only a recompute. Used ONLY by the "All
+  // Locations" aggregation below (entry data + getCourseTarget) to decide whether a specific
+  // location's contribution to a course's combined total should count — NOT for row visibility
+  // (locationCourseIds, above, already handles that correctly and is untouched). Team View
+  // only; personal view has no "All Locations" aggregate to compute.
+  const [allCourseBranchRows, setAllCourseBranchRows] = useState([]);
+  // "courseName#branchId" pairs (course NAME, since payload is keyed by name — not ids) with
+  // at least one real, non-zero stage value EVER entered, for ANY user, ANY intake, all-time —
+  // not scoped to the currently-viewed intake at all. Once a course has genuinely been used AT
+  // A SPECIFIC LOCATION, its row should never be hidden again there by a later disable action,
+  // regardless of which intake is being viewed. Location-scoped (not just course-name-scoped)
+  // to fix a real bug: a course used only in Dubai must not count as "ever had data" while
+  // South Africa is being viewed (see everHadData in coursesByPillar below). Kept permanently
+  // simple: fetched once from the dedicated all-time endpoint (see api.js's getCoursesWithData),
+  // not recomputed per intake fetch. Team View only.
+  const [coursesWithDataPairs, setCoursesWithDataPairs] = useState(new Set());
   const [locationModalOpen, setLocationModalOpen]   = useState(false);
   // Personal view's own location switcher — only relevant/shown for a person with 2+
   // locations (someone with 0 or 1 gets no switcher, see personalLocations below). Defaults
@@ -105,13 +134,48 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     ? null
     : (appUser?.coursesByBranch?.[personalSelectedLocation] || []);
 
+  // Defensive cross-check for the race-guard above: even with the requestId guard, this
+  // confirms the Set actually in state was fetched for the location we're CURRENTLY scoped to
+  // before trusting it — if a location switch is mid-flight and locationCourseIdsForRef hasn't
+  // caught up yet, treat it the same as "not loaded yet" (no restriction) rather than risk
+  // applying a stale, wrong-location Set.
+  const currentLocationTarget = isAdminOrManager ? teamSelectedLocation : personalSelectedLocation;
+  const locationCourseIdsValid = locationCourseIds !== null && locationCourseIdsForRef.current === currentLocationTarget;
+
   const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
     acc[pillar] = (courses || [])
       .filter(c => {
         if (c.pillar !== pillar) return false;
-        if (c.active === false && !editMode) return false;
+
+        // Primary gate: disabledFrom, checked against the intake currently being viewed. "All
+        // Locations" uses the course's own GLOBAL disabledFrom (funnel-courses); a specific
+        // location uses that location's own course-branch disabledFrom instead (only trusted
+        // once locationCourseIdsValid — it's populated in the same fetch as locationCourseIds
+        // above, so it shares that provenance guarantee; during a location-switch transition,
+        // treat as not-yet-disabled rather than risk a stale location's disabledFrom).
+        // Unconditional — no everHadData exception — per the confirmed business rule that
+        // disabling is always a before-the-intake decision, never mid-intake, so there's no
+        // "but it has real data this intake" case to reconcile here.
+        const disabledFrom = currentLocationTarget
+          ? (locationCourseIdsValid ? (locationCourseDisabledFrom.get(c.id) ?? null) : null)
+          : (c.disabledFrom ?? null);
+        if (disabledFrom && isIntakeAtOrAfter({ year, month }, disabledFrom)) return false;
+
+        // Team View only: once a course has EVER had real, non-zero entered data, its row is
+        // never hidden again by a disable action (global or per-location), regardless of which
+        // intake is currently being viewed — but scoped to the location actually being looked
+        // at: a specific location only benefits from this if it has real data AT THAT
+        // location (coursesWithDataPairs.has(`${c.name}#${currentLocationTarget}`)); "All
+        // Locations" still counts data at ANY location, checked against every known branch
+        // rather than refetched or derived by string-splitting the pair key.
+        const everHadData = isAdminOrManager && (
+          currentLocationTarget
+            ? coursesWithDataPairs.has(`${c.name}#${currentLocationTarget}`)
+            : (branches || []).some(b => coursesWithDataPairs.has(`${c.name}#${b.id}`))
+        );
+        if (c.active === false && !editMode && !everHadData) return false;
         if (userCourseIds !== null && !userCourseIds.includes(c.id)) return false;
-        if (locationCourseIds !== null && !locationCourseIds.has(c.id)) return false;
+        if (locationCourseIdsValid && !locationCourseIds.has(c.id) && !everHadData) return false;
         return true;
       })
       .sort((a, b) => a.order - b.order);
@@ -175,34 +239,73 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   // course.active flag (admin's activate/deactivate) still gates row visibility via
   // coursesByPillar's own filter. Personal view is unchanged: scopes to the switcher's
   // selected location (or no restriction if the viewer has no assigned location to scope to).
+  // Same requestId "latest request wins" guard as AdminPage.jsx's courseBranches fetch —
+  // without it, switching locations before an earlier fetch resolves lets a slower, now-stale
+  // response for a PREVIOUS location land last and silently overwrite locationCourseIds while
+  // a different location is selected (e.g. a slow Dubai fetch resolving after a fast South
+  // Africa one, leaving Dubai-only courses like BSc AAAM20 showing under South Africa).
   useEffect(() => {
-    if (isAdminOrManager) {
-      if (!teamSelectedLocation) { setLocationCourseIds(null); return; }
-      getCourseBranches({ branchId: teamSelectedLocation })
-        .then(res => {
-          setLocationCourseIds(new Set((res || []).filter(cb => cb.active === true).map(cb => cb.courseId)));
-        })
-        .catch(() => setLocationCourseIds(new Set()));
+    const requestId = ++locationCourseIdsRequestId.current;
+    const targetLocation = isAdminOrManager ? teamSelectedLocation : personalSelectedLocation;
+    if (!targetLocation) {
+      locationCourseIdsForRef.current = null;
+      setLocationCourseIds(null);
+      setLocationCourseDisabledFrom(new Map());
       return;
     }
-    if (!personalSelectedLocation) { setLocationCourseIds(null); return; }
-    getCourseBranches({ branchId: personalSelectedLocation })
+    getCourseBranches({ branchId: targetLocation })
       .then(res => {
+        if (requestId !== locationCourseIdsRequestId.current) return; // superseded by a newer fetch
+        locationCourseIdsForRef.current = targetLocation;
         setLocationCourseIds(new Set((res || []).filter(cb => cb.active === true).map(cb => cb.courseId)));
+        setLocationCourseDisabledFrom(new Map((res || []).map(cb => [cb.courseId, cb.disabledFrom ?? null])));
       })
-      .catch(() => setLocationCourseIds(new Set()));
+      .catch(() => {
+        if (requestId !== locationCourseIdsRequestId.current) return;
+        locationCourseIdsForRef.current = targetLocation;
+        setLocationCourseIds(new Set());
+        setLocationCourseDisabledFrom(new Map());
+      });
   }, [isAdminOrManager, teamSelectedLocation, personalSelectedLocation]);
 
   // Unfiltered by branchId — every course-branch row system-wide, so "All Locations"
-  // aggregation (below) can check any location's active flag while summing, regardless of
-  // which single location the switcher happens to be on right now.
+  // aggregation (below) can check any location's row regardless of which single location the
+  // switcher happens to be on right now. Fetched once (not per intake) — see
+  // allCourseBranchActive below for why a refetch isn't needed when the viewed intake changes.
   useEffect(() => {
     if (!isAdminOrManager) return;
     getCourseBranches({})
-      .then(res => {
-        setAllCourseBranchActive(new Set((res || []).filter(cb => cb.active === true).map(cb => `${cb.courseId}#${cb.branchId}`)));
-      })
-      .catch(() => setAllCourseBranchActive(new Set()));
+      .then(res => setAllCourseBranchRows(res || []))
+      .catch(() => setAllCourseBranchRows([]));
+  }, [isAdminOrManager]);
+
+  // Derived, not fetched: a course-branch pair contributes to "All Locations" sums (entry data
+  // + getCourseTarget, both below) while the CURRENTLY VIEWED intake is before that pair's
+  // disabledFrom (or it has none) — chronology-aware, matching the same isIntakeAtOrAfter
+  // comparison coursesByPillar's row-visibility filter uses, not the row's active flag alone.
+  // A course disabled starting October must still count toward June's "All Locations" total,
+  // since June predates the disable point; recomputes on every year/month change with no
+  // refetch, since the raw rows (allCourseBranchRows) don't change just because the viewed
+  // intake did.
+  // useMemo (not a plain const) so this has a stable reference across renders that only
+  // changes when its real inputs do — lets the aggregation effect below list it directly as a
+  // dependency instead of the raw allCourseBranchRows, without retriggering on every render
+  // (a plain `new Set(...)` recomputed inline would be a new object identity every render).
+  const allCourseBranchActive = useMemo(() => new Set(
+    allCourseBranchRows
+      .filter(cb => !cb.disabledFrom || !isIntakeAtOrAfter({ year, month }, cb.disabledFrom))
+      .map(cb => `${cb.courseId}#${cb.branchId}`)
+  ), [allCourseBranchRows, year, month]);
+
+  // All-time, not scoped to any intake or location — fetched once (not on every intake/
+  // location switch) since course lists don't change constantly; a simple one-shot fetch is
+  // deliberately preferred over recomputing this per intake. Location-scoping happens when
+  // this Set is CONSUMED (see everHadData in coursesByPillar), not by refetching per location.
+  useEffect(() => {
+    if (!isAdminOrManager) return;
+    getCoursesWithData()
+      .then(res => setCoursesWithDataPairs(new Set(res || [])))
+      .catch(() => setCoursesWithDataPairs(new Set()));
   }, [isAdminOrManager]);
 
   useEffect(() => {
@@ -368,9 +471,10 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   // (courseId#branchId#intake). With "All Locations", Target is a read-only sum across every
   // location-tagged row for that course — legacy rows with no branchId are excluded from that
   // sum, and (reusing the exact same allCourseBranchActive Set the entry-data aggregation
-  // above uses, not a separate implementation) a row only counts while that course+location
-  // pair is currently active in Course Availability — a location whose availability for this
-  // course has been switched off contributes zero, same rule as the entry-data sum.
+  // above uses, not a separate implementation) a row only counts while the CURRENTLY VIEWED
+  // intake is before that course+location pair's disabledFrom (or it has none) — chronology-
+  // aware, same rule as the entry-data sum, so this needed no separate change when
+  // allCourseBranchActive itself became intake-aware.
   const getCourseTarget = (courseId) => {
     if (!teamSelectedLocation) {
       return (targets || [])

@@ -43,6 +43,13 @@ export const updateCourseKeyInEntries = ({ oldName, newName }) =>
 export const getTeamData = (year, month) =>
   api.get(`/data/team/${year}-${month}`).then(r => r.data);
 
+// All-time (every user, every intake) "courseName#branchId" pairs with any real, non-zero
+// entered data — used to keep a now-disabled course's row visible in Team View if it was ever
+// genuinely used AT THE SPECIFIC LOCATION currently being viewed (or at any location, for
+// "All Locations"), regardless of which intake is currently being viewed.
+export const getCoursesWithData = () =>
+  api.get('/data/courses-with-data').then(r => r.data);
+
 // ── Stages ───────────────────────────────────────────────────────────────────
 
 export const getStages = () =>
@@ -90,11 +97,20 @@ export const deleteBranch = (id) =>
 export const getCourseBranches = ({ branchId } = {}) =>
   api.get(`/course-branches${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`).then(r => r.data);
 
-// active: true → idempotent create/reactivate (POST); active: false → deactivate existing row (PUT)
-export const setCourseBranch = ({ courseId, branchId, active }) =>
-  active
+// active: true + rowExists: false → idempotent create (POST) — a brand-new course+location
+// assignment, never had a disabledFrom to clear. active: true + rowExists: true (re-enabling a
+// previously-disabled row) → PUT, explicitly clearing disabledFrom back to null alongside
+// active: true — safe as a direct PUT since the row is guaranteed to already exist (POST would
+// also work here, but PUT is used so disabledFrom can be cleared in the same call; using PUT
+// when rowExists is false would instead write a malformed row missing pk/courseId/branchId,
+// per addCourseBranch/updateCourseBranch's differing item-construction in lambda/index.mjs —
+// hence branching on rowExists rather than always using one or the other).
+// active: false → PUT, active:false plus whatever disabledFrom intake was selected (see
+// AdminPage.jsx's disable-intake-picker modal — disabling always carries a real disabledFrom).
+export const setCourseBranch = ({ courseId, branchId, active, disabledFrom = null, rowExists = false }) =>
+  (active && !rowExists)
     ? api.post('/course-branches', { courseId, branchId }).then(r => r.data)
-    : api.put(`/course-branches/${encodeURIComponent(`${courseId}#${branchId}`)}`, { active: false }).then(r => r.data);
+    : api.put(`/course-branches/${encodeURIComponent(`${courseId}#${branchId}`)}`, { active, disabledFrom }).then(r => r.data);
 
 // ── Targets ──────────────────────────────────────────────────────────────────
 

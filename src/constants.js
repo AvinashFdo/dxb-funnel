@@ -50,6 +50,15 @@ export const STAGES = [
 
 export const MONTHS = ['Feb', 'Jun', 'Oct'];
 
+// Frontend mirror of lambda/index.mjs's isIntakeAtOrAfter — same { year, month } comparison
+// (year first, then position within MONTHS), used to compare a viewed intake against a
+// disabledFrom value client-side without a round-trip. Keep in sync with the backend version
+// if the intake period convention (Feb/Jun/Oct) ever changes.
+export function isIntakeAtOrAfter(intakeA, intakeB) {
+  if (intakeA.year !== intakeB.year) return intakeA.year > intakeB.year;
+  return MONTHS.indexOf(intakeA.month) >= MONTHS.indexOf(intakeB.month);
+}
+
 export const PILLAR_COLORS = {
   Aviation: '#2563eb',
   'Built Environment': '#16a34a',

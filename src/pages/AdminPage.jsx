@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from 'react';
+﻿import { useState, useEffect, useRef } from 'react';
 import { PILLAR_LIST, PILLAR_COLORS } from '../constants';
 import { getUsers, addUser, updateUser, deleteUser, getSetting, putSetting, getBranches, addBranch, updateBranch, deleteBranch, getCourseBranches, setCourseBranch } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -158,7 +158,13 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
   const [availabilityBranchId, setAvailabilityBranchId] = useState(null);
   const [courseBranches, setCourseBranches] = useState([]);
   const [courseBranchesLoading, setCourseBranchesLoading] = useState(false);
+  const courseBranchesRequestId = useRef(0);
   const [savingCourseIds, setSavingCourseIds] = useState(new Set());
+  // Course Availability's disable-intake-picker modal. Shape when open:
+  // { courseIds: [id, ...], label: string (a course name, or "N programs" for a bulk
+  // pillar-uncheck), month, year }. Re-enabling (checking a box) never opens this — it's
+  // instant, per the requirement that only DISABLING needs an intake to be chosen.
+  const [disableModal, setDisableModal] = useState(null);
   const [addFormCourseBranchesByLocation, setAddFormCourseBranchesByLocation] = useState({});
   const [addFormCourseBranchesLoading, setAddFormCourseBranchesLoading] = useState(false);
   const [editFormCourseBranchesByLocation, setEditFormCourseBranchesByLocation] = useState({});
@@ -229,13 +235,21 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
     loadBranches();
   }, []);
 
+  // Same requestId "latest request wins" guard as EntryPage/TeamPage/DashboardPage's location
+  // fetches — without it, switching locations before an earlier fetch resolves can let a
+  // slower, now-stale response for a PREVIOUS location land last and silently overwrite
+  // courseBranches while a different location is selected.
   useEffect(() => {
+    const requestId = ++courseBranchesRequestId.current;
     if (!selectedBranchId) { setCourseBranches([]); return; }
     setCourseBranchesLoading(true);
     getCourseBranches({ branchId: selectedBranchId })
-      .then(setCourseBranches)
-      .catch(() => flash('error', 'Failed to load program availability'))
-      .finally(() => setCourseBranchesLoading(false));
+      .then(res => {
+        if (requestId !== courseBranchesRequestId.current) return; // superseded by a newer fetch
+        setCourseBranches(res);
+      })
+      .catch(() => { if (requestId === courseBranchesRequestId.current) flash('error', 'Failed to load program availability'); })
+      .finally(() => { if (requestId === courseBranchesRequestId.current) setCourseBranchesLoading(false); });
   }, [selectedBranchId]);
 
   useEffect(() => {
@@ -395,23 +409,29 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
   };
 
   // ── Toggle course availability at a location ────────────────────────────────
-  const handleToggleCourseBranch = async (courseId, nextActive) => {
+  // Re-enabling (nextActive: true) is instant and always clears disabledFrom back to null —
+  // an available course has no "disabled from" intake. Disabling (nextActive: false) always
+  // carries a real disabledFrom intake, chosen via the modal below (see openDisableModal/
+  // confirmDisable) — nothing calls this with nextActive: false and no disabledFrom.
+  const handleToggleCourseBranch = async (courseId, nextActive, disabledFrom = null) => {
+    const rowExists = courseBranches.some(cb => cb.courseId === courseId && cb.branchId === selectedBranchId);
+    const prevRow = courseBranches.find(cb => cb.courseId === courseId && cb.branchId === selectedBranchId);
     setSavingCourseIds(prev => new Set(prev).add(courseId));
     setCourseBranches(prev => {
-      const idx = prev.findIndex(cb => cb.courseId === courseId);
-      if (idx === -1) return [...prev, { pk: `${courseId}#${selectedBranchId}`, courseId, branchId: selectedBranchId, active: nextActive }];
+      const idx = prev.findIndex(cb => cb.courseId === courseId && cb.branchId === selectedBranchId);
+      if (idx === -1) return [...prev, { pk: `${courseId}#${selectedBranchId}`, courseId, branchId: selectedBranchId, active: nextActive, disabledFrom }];
       const copy = [...prev];
-      copy[idx] = { ...copy[idx], active: nextActive };
+      copy[idx] = { ...copy[idx], active: nextActive, disabledFrom };
       return copy;
     });
     try {
-      await setCourseBranch({ courseId, branchId: selectedBranchId, active: nextActive });
+      await setCourseBranch({ courseId, branchId: selectedBranchId, active: nextActive, disabledFrom, rowExists });
     } catch {
       setCourseBranches(prev => {
-        const idx = prev.findIndex(cb => cb.courseId === courseId);
+        const idx = prev.findIndex(cb => cb.courseId === courseId && cb.branchId === selectedBranchId);
         if (idx === -1) return prev;
         const copy = [...prev];
-        copy[idx] = { ...copy[idx], active: !nextActive };
+        copy[idx] = prevRow ? { ...prevRow } : { ...copy[idx], active: !nextActive };
         return copy;
       });
       flash('error', 'Failed to update program availability');
@@ -420,10 +440,35 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
     }
   };
 
+  // Disabling opens a shared intake-picker modal instead of writing immediately — this is the
+  // only entry point that ever calls handleToggleCourseBranch with nextActive: false, so
+  // disabledFrom is always a real, admin-chosen value, never omitted.
+  const openDisableModal = (courseIds, label) => {
+    setDisableModal({ courseIds, label, month: currentIntake.month, year: currentIntake.year });
+  };
+
+  const confirmDisable = () => {
+    if (!disableModal) return;
+    const { courseIds, month, year } = disableModal;
+    setDisableModal(null);
+    courseIds.forEach(courseId => handleToggleCourseBranch(courseId, false, { month, year }));
+  };
+
   // ── Toggle all courses in a pillar's availability at a location ─────────────
+  // Checking applies to every course in the pillar instantly, same as a single checkbox —
+  // legitimately creates rows for previously-untouched courses. Unchecking never invents a
+  // phantom row for a course that was never assigned here (same invariant as a single
+  // checkbox) — only courses that already have a row go through ONE shared intake-picker
+  // modal, applied to all of them together on confirm.
   const handleToggleAllCourseBranchesInPillar = (pillar, nextActive) => {
     const pillarCourses = coursesByPillar[pillar] || [];
-    pillarCourses.forEach(course => handleToggleCourseBranch(course.id, nextActive));
+    if (nextActive) {
+      pillarCourses.forEach(course => handleToggleCourseBranch(course.id, true));
+      return;
+    }
+    const targets = pillarCourses.filter(course => courseBranches.some(cb => cb.courseId === course.id && cb.branchId === selectedBranchId));
+    if (targets.length === 0) return;
+    openDisableModal(targets.map(c => c.id), `${targets.length} program${targets.length !== 1 ? 's' : ''}`);
   };
 
   if (loading) {
@@ -900,7 +945,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                       const pillarCourses = coursesByPillar[pillar] || [];
                       if (pillarCourses.length === 0) return null;
                       const allAvailable = pillarCourses.length > 0 &&
-                        pillarCourses.every(c => courseBranches.find(cb => cb.courseId === c.id)?.active === true);
+                        pillarCourses.every(c => courseBranches.find(cb => cb.courseId === c.id && cb.branchId === selectedBranchId)?.active === true);
                       return (
                         <div key={pillar} style={{
                           border: '1px solid var(--border)',
@@ -922,7 +967,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                           </div>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px' }}>
                             {pillarCourses.map(course => {
-                              const isAvailable = courseBranches.find(cb => cb.courseId === course.id)?.active === true;
+                              const isAvailable = courseBranches.find(cb => cb.courseId === course.id && cb.branchId === selectedBranchId)?.active === true;
                               const isSaving = savingCourseIds.has(course.id);
                               return (
                                 <label key={course.id} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, color: 'var(--text2)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
@@ -930,7 +975,9 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                                     type="checkbox"
                                     checked={isAvailable}
                                     disabled={isSaving}
-                                    onChange={e => handleToggleCourseBranch(course.id, e.target.checked)}
+                                    onChange={e => e.target.checked
+                                      ? handleToggleCourseBranch(course.id, true)
+                                      : openDisableModal([course.id], course.name)}
                                   />
                                   {course.name}
                                   {isSaving && <span style={{ fontSize: 10, color: 'var(--text3)' }}>(saving…)</span>}
@@ -1075,6 +1122,66 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
             <div className="modal-footer">
               <button className="btn btn-secondary" onClick={() => setShowAddBranch(false)}>Cancel</button>
               <button className="btn btn-primary" onClick={handleAddBranch}>Add Location</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Disable program(s) — intake picker */}
+      {disableModal && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setDisableModal(null)}>
+          <div className="modal">
+            <div className="modal-header">
+              <span className="modal-title">Disable {disableModal.label}</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setDisableModal(null)}>✕</button>
+            </div>
+            <div className="modal-body">
+              <div style={{ fontSize: 13, color: 'var(--text2)', marginBottom: 14 }}>
+                From which intake should {disableModal.label} become unavailable at{' '}
+                {activeBranches.find(b => b.id === selectedBranchId)?.name || 'this location'}?
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Intake</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {['Feb', 'Jun', 'Oct'].map(m => (
+                    <button
+                      key={m}
+                      onClick={() => setDisableModal(d => ({ ...d, month: m }))}
+                      style={{
+                        padding: '4px 12px',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        fontFamily: 'var(--font)',
+                        borderRadius: 100,
+                        border: disableModal.month === m ? 'none' : '1px solid var(--border2)',
+                        background: disableModal.month === m ? 'var(--accent)' : 'transparent',
+                        color: disableModal.month === m ? '#fff' : 'var(--text2)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s',
+                      }}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                  <select
+                    className="form-select"
+                    style={{ width: 90 }}
+                    value={disableModal.year}
+                    onChange={e => setDisableModal(d => ({ ...d, year: Number(e.target.value) }))}
+                  >
+                    {(() => {
+                      const CY = new Date().getFullYear();
+                      const opts = [];
+                      for (let y = 2026; y <= CY + 1; y++) opts.push(y);
+                      return opts.map(y => <option key={y} value={y}>{y}</option>);
+                    })()}
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" onClick={() => setDisableModal(null)}>Cancel</button>
+              <button className="btn btn-primary" onClick={confirmDisable}>Confirm</button>
             </div>
           </div>
         </div>

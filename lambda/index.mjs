@@ -34,6 +34,15 @@ const headers = {
 const ok  = (body)         => ({ statusCode: 200,  headers, body: JSON.stringify(body) });
 const err = (code, msg)    => ({ statusCode: code, headers, body: JSON.stringify({ error: msg }) });
 
+// Intake period ordering, shared by any course/course-branch "disabled from this intake
+// onward" comparison. Intakes only ever run Feb → Jun → Oct within a year (see CLAUDE.md's
+// intake period convention), so year is compared first, then position within MONTH_ORDER.
+const MONTH_ORDER = ['Feb', 'Jun', 'Oct'];
+function isIntakeAtOrAfter(intakeA, intakeB) {
+  if (intakeA.year !== intakeB.year) return intakeA.year > intakeB.year;
+  return MONTH_ORDER.indexOf(intakeA.month) >= MONTH_ORDER.indexOf(intakeB.month);
+}
+
 // ── Router ────────────────────────────────────────────────────────────────────
 export const handler = async (event) => {
   const method = event.httpMethod || event.requestContext?.http?.method;
@@ -82,6 +91,11 @@ export const handler = async (event) => {
     // single branchId a cross-user, cross-location key move could sensibly attach to).
     if (path === '/data/course-key') {
       if (method === 'POST') return await updateCourseKeyAcrossEntries(JSON.parse(event.body || '{}'));
+    }
+
+    // All-time (every user, every intake) course names with any real, non-zero entered data.
+    if (path === '/data/courses-with-data') {
+      if (method === 'GET') return await getCoursesWithData();
     }
 
     const teamMatch = path.match(/^\/data\/team\/(.+)$/);
@@ -328,6 +342,39 @@ async function updateCourseKeyAcrossEntries(body) {
   return ok({ success: true, updated: items.length });
 }
 
+// Which course+location pairs have ever had at least one real, non-zero entered value, across
+// every user and every intake — a permanent, all-time check (not scoped to any one intake),
+// used by Team View to keep a now-disabled course's row visible if it was genuinely used at
+// some point in the past AT THAT SPECIFIC LOCATION (a course used only in Dubai must not count
+// as "ever had data" while South Africa is being viewed — that was the original, un-scoped
+// version's bug: it returned course names with no location info at all, so a course active
+// only in Dubai still showed as having "ever had data" everywhere).
+// Returns "courseName#branchId" pair strings — course NAME (not id) because dxb-funnel's
+// payload is keyed by name, and branchId comes directly from the payload's own nested
+// { branchId: { stageName: value } } shape, so no separate courseId/courseName lookup is
+// needed here (unlike allCourseBranchActive in EntryPage.jsx, which has to cross-reference
+// funnel-course-branches' courseId-keyed rows against the courses table). The frontend derives
+// "has data at ANY location" (used for "All Locations") by checking this same pair set against
+// every known branchId, rather than the backend returning a second, redundant plain-name set.
+// Full unfiltered scan, same pattern as updateCourseKeyAcrossEntries above: this is a
+// low-frequency, admin-facing check (course lists don't change constantly), not a hot path, so
+// a scan is fine at this scale rather than adding an index for it.
+async function getCoursesWithData() {
+  const res = await ddb.send(new ScanCommand({ TableName: DATA_TABLE }));
+  const pairs = new Set();
+  (res.Items || []).forEach(item => {
+    Object.entries(item.payload || {}).forEach(([course, byBranch]) => {
+      if (!byBranch || typeof byBranch !== 'object') return;
+      Object.entries(byBranch).forEach(([branchId, stageMap]) => {
+        const hasReal = stageMap && typeof stageMap === 'object' &&
+          Object.values(stageMap).some(v => (v || 0) !== 0);
+        if (hasReal) pairs.add(`${course}#${branchId}`);
+      });
+    });
+  });
+  return ok([...pairs]);
+}
+
 // ── Stages handlers ───────────────────────────────────────────────────────────
 
 const DEFAULT_STAGES = [
@@ -413,6 +460,18 @@ async function deleteStage(name) {
 }
 
 // ── Courses handlers ──────────────────────────────────────────────────────────
+//
+// active vs disabledFrom (also applies to funnel-course-branches below): `active` is a plain
+// boolean, "is this disabled at all, ever" — every existing frontend check (coursesByPillar's
+// row filter, Course Availability's checkbox, etc.) reads this today and none of that code is
+// being touched in this step. `disabledFrom: { year, month } | null` is the new intake-scoped
+// source of truth — null means never disabled; a value means disabled from that intake onward
+// (compare against a viewed intake with isIntakeAtOrAfter). `active` is kept as-is rather than
+// replaced outright because every existing caller depends on it and this step is deliberately
+// schema + backend support only — no frontend intake-picker UI yet, so nothing actually sets
+// disabledFrom yet either. Once that UI exists, it should set BOTH fields together (active:
+// false alongside a real disabledFrom value) so old and new logic agree; that reconciliation
+// is out of scope here since there's nothing yet to reconcile against.
 
 async function getCourses() {
   const res   = await ddb.send(new ScanCommand({ TableName: COURSES_TABLE }));
@@ -447,9 +506,16 @@ async function getCourse(id) {
   return res.Item || {};
 }
 
+// disabledFrom: { year, month } | null — intake-scoped disabling; the real source of truth
+// for "is this course disabled as of a given intake" once callers start setting it (compare
+// with isIntakeAtOrAfter above). `active` is accepted independently alongside it, unchanged
+// from before — this endpoint does not derive one from the other. See the note above
+// addCourse's default for why: no caller sets disabledFrom yet (the intake-picker UI is a
+// separate follow-up), so there's nothing to reconcile against right now; keeping the two
+// fields independent here avoids guessing at a derivation the frontend hasn't been built for.
 async function updateCourse(id, body) {
   const existing = await getCourse(id);
-  const allowed  = ['name', 'pillar', 'order', 'active'];
+  const allowed  = ['name', 'pillar', 'order', 'active', 'disabledFrom'];
   const updates  = Object.fromEntries(allowed.filter(k => k in body).map(k => [k, body[k]]));
   await ddb.send(new PutCommand({ TableName: COURSES_TABLE, Item: { ...existing, ...updates } }));
   return ok({ success: true });
@@ -527,10 +593,14 @@ async function addCourseBranch(body) {
   return ok({ success: true });
 }
 
+// disabledFrom here is scoped to this specific course+location pair only — see the
+// active-vs-disabledFrom note above the Courses handlers section for the full reasoning
+// (same rule applies here: active is untouched, disabledFrom is the new intake-scoped field,
+// no derivation between them yet since no caller sets disabledFrom until the intake-picker UI exists).
 async function updateCourseBranch(pk, body) {
   const res = await ddb.send(new GetCommand({ TableName: COURSE_BRANCHES_TABLE, Key: { pk } }));
   const existing = res.Item || {};
-  const allowed  = ['active'];
+  const allowed  = ['active', 'disabledFrom'];
   const updates  = Object.fromEntries(allowed.filter(k => k in body).map(k => [k, body[k]]));
   await ddb.send(new PutCommand({ TableName: COURSE_BRANCHES_TABLE, Item: { ...existing, ...updates } }));
   return ok({ success: true });
