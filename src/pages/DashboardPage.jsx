@@ -541,7 +541,7 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
             <div className="page-subtitle">{appUser?.name} · {month} {year} intake</div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            {appUser?.role !== 'admin' && personalLocations.length > 1 && (
+            {personalLocations.length > 1 && (
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={() => setPersonalLocationModalOpen(true)}

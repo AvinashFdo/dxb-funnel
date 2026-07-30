@@ -16,9 +16,16 @@ export default function SubBar({ currentPage, onNavigate, appUser, intake, onExp
     ? 'Team Entry'
     : 'My Entry';
 
+  // appUser here is the viewMode-overridden effective role (App.jsx passes effectiveUser,
+  // not the real appUser) — so appUser?.role === 'user' is true both for a genuine
+  // 'user'-role person AND for an admin/manager currently in My User View (their role is
+  // forced to 'user' for exactly this kind of check). That single condition is what makes
+  // "My Dashboard" a top-level tab for a real user, and a sub-tab alongside "My Entry" for
+  // admin/manager only once they've toggled into My User View — never a standalone
+  // always-visible top-level tab for admin/manager outside that mode.
   const tabs = [
     { id: 'entry',     label: entryLabel },
-    { id: 'dashboard', label: 'My Dashboard' },
+    ...(appUser?.role === 'user' ? [{ id: 'dashboard', label: 'My Dashboard' }] : []),
     ...((appUser?.role === 'admin' || appUser?.role === 'manager') ? [
       { id: 'team',        label: 'Team Dashboard' },
       { id: 'progression', label: 'Progression' },
