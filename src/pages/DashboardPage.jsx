@@ -16,14 +16,17 @@ function darkenColor(hex) {
   }
 }
 
-function stTotal(data, stageName, accessibleCourses) {
-  return accessibleCourses.reduce((a, c) => a + (data[c.name]?.[stageName] || 0), 0);
+// getStageMap(courseName) => that course's flat { stageName: value } map, already scoped
+// to the viewer's current location — see getCourseStageMap in the component below, which
+// mirrors EntryPage.jsx's own helper of the same name/purpose.
+function stTotal(getStageMap, stageName, accessibleCourses) {
+  return accessibleCourses.reduce((a, c) => a + (getStageMap(c.name)[stageName] || 0), 0);
 }
 
-function plStTotal(data, pillar, stageName, accessibleCourses) {
+function plStTotal(getStageMap, pillar, stageName, accessibleCourses) {
   return accessibleCourses
     .filter(c => c.pillar === pillar)
-    .reduce((a, c) => a + (data[c.name]?.[stageName] || 0), 0);
+    .reduce((a, c) => a + (getStageMap(c.name)[stageName] || 0), 0);
 }
 
 function emptyData() {
@@ -90,28 +93,28 @@ function KpiCard({ icon, value, label, subtitle, color, target }) {
   );
 }
 
-function FunnelChart({ data, stages, accessibleCourses, totalTarget, isMobile }) {
+function FunnelChart({ getStageMap, stages, accessibleCourses, totalTarget, isMobile }) {
   const funnelStages = stages.filter(s => !EXCLUDED_FROM_FUNNEL.includes(s.name));
-  const inquiryTotal = stTotal(data, 'Inquiry', accessibleCourses);
+  const inquiryTotal = stTotal(getStageMap, 'Inquiry', accessibleCourses);
   const nonEnrolledStages = funnelStages.filter(s => s.name !== 'Enrolled');
   const maxVal = Math.max(
-    ...nonEnrolledStages.map(s => stTotal(data, s.name, accessibleCourses)),
+    ...nonEnrolledStages.map(s => stTotal(getStageMap, s.name, accessibleCourses)),
     1
   );
 
   const enrolledStage = funnelStages.find(s => s.name === 'Enrolled');
-  const enrolledValue = enrolledStage ? stTotal(data, 'Enrolled', accessibleCourses) : 0;
+  const enrolledValue = enrolledStage ? stTotal(getStageMap, 'Enrolled', accessibleCourses) : 0;
   const enrolledColor = enrolledStage?.color || '#22c55e';
   const enrolledBarWidth = totalTarget > 0
     ? Math.min(100, (enrolledValue / totalTarget) * 100)
     : (maxVal > 0 ? (enrolledValue / maxVal) * 100 : 0);
 
-  const forecastTotal = accessibleCourses.reduce((a, c) => a + calcForecast(data[c.name] || {}), 0);
-  const removedTotal = stTotal(data, 'Removed', accessibleCourses);
+  const forecastTotal = accessibleCourses.reduce((a, c) => a + calcForecast(getStageMap(c.name)), 0);
+  const removedTotal = stTotal(getStageMap, 'Removed', accessibleCourses);
   const varianceTotal = (() => {
     if (inquiryTotal === 0) return null;
     const sumStages = accessibleCourses.reduce((a, c) => {
-      const d = data[c.name] || {};
+      const d = getStageMap(c.name);
       return a + (d['Lead (Contacted)'] || 0) + (d['Lead Connected'] || 0) +
         (d['Prospect'] || 0) + (d['Hot Prospect'] || 0) +
         (d['Application Sent'] || 0) + (d['Application Received'] || 0) +
@@ -128,7 +131,7 @@ function FunnelChart({ data, stages, accessibleCourses, totalTarget, isMobile })
       <div className="card-body">
         <div className="funnel-chart">
           {nonEnrolledStages.map((stage, i) => {
-            const v = stTotal(data, stage.name, accessibleCourses);
+            const v = stTotal(getStageMap, stage.name, accessibleCourses);
             const color = stage.color || getStageColor(i);
             const barWidth = inquiryTotal > 0
               ? Math.min(100, (v / inquiryTotal) * 100)
@@ -256,8 +259,8 @@ function FunnelChart({ data, stages, accessibleCourses, totalTarget, isMobile })
   );
 }
 
-function PillarPanel({ data, accessibleCourses, targets }) {
-  const totalEnrolled = stTotal(data, 'Enrolled', accessibleCourses);
+function PillarPanel({ getStageMap, accessibleCourses, targets }) {
+  const totalEnrolled = stTotal(getStageMap, 'Enrolled', accessibleCourses);
   const totalTarget = accessibleCourses.reduce((a, c) => {
     const t = (targets || []).find(t => t.courseId === c.id);
     return a + (t?.target || 0);
@@ -273,7 +276,7 @@ function PillarPanel({ data, accessibleCourses, targets }) {
         <div className="card-body">
           <div className="pillar-bars">
             {activePillars.map(pl => {
-              const enrolled = plStTotal(data, pl, 'Enrolled', accessibleCourses);
+              const enrolled = plStTotal(getStageMap, pl, 'Enrolled', accessibleCourses);
               const pillarTarget = accessibleCourses
                 .filter(c => c.pillar === pl)
                 .reduce((a, c) => {
@@ -342,7 +345,7 @@ function PillarPanel({ data, accessibleCourses, targets }) {
                     const t = (targets || []).find(t => t.courseId === c.id);
                     return a + (t?.target || 0);
                   }, 0);
-                const enrolled = plStTotal(data, pl, 'Enrolled', accessibleCourses);
+                const enrolled = plStTotal(getStageMap, pl, 'Enrolled', accessibleCourses);
                 const pct = pillarTarget > 0 ? Math.round((enrolled / pillarTarget) * 100) : null;
                 return (
                   <tr key={pl}>
@@ -354,7 +357,7 @@ function PillarPanel({ data, accessibleCourses, targets }) {
                       {pl}
                     </td>
                     {['Inquiry', 'Prospect', 'Application Sent', 'Enrolled'].map(s => (
-                      <td key={s} className="center" style={s === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{plStTotal(data, pl, s, accessibleCourses) || '-'}</td>
+                      <td key={s} className="center" style={s === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{plStTotal(getStageMap, pl, s, accessibleCourses) || '-'}</td>
                     ))}
                     <td className="center">{pillarTarget || '-'}</td>
                     <td className="center" style={{ fontWeight: 700, color: pct !== null ? achColor(pct) : undefined }}>
@@ -366,7 +369,7 @@ function PillarPanel({ data, accessibleCourses, targets }) {
               <tr className="total-row">
                 <td style={{ paddingLeft: 16 }}>Total</td>
                 {['Inquiry', 'Prospect', 'Application Sent', 'Enrolled'].map(s => (
-                  <td key={s} className="center" style={s === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{stTotal(data, s, accessibleCourses) || '-'}</td>
+                  <td key={s} className="center" style={s === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{stTotal(getStageMap, s, accessibleCourses) || '-'}</td>
                 ))}
                 <td className="center">{totalTarget || '-'}</td>
                 <td className="center" style={{ fontWeight: 700, color: totalTarget > 0 ? achColor(Math.round((totalEnrolled / totalTarget) * 100)) : undefined }}>
@@ -442,9 +445,19 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
     ? null
     : (appUser?.coursesByBranch?.[personalSelectedLocation] || []);
 
+  // Since the multi-location redesign, dxb-funnel's payload is nested per-location
+  // ({ courseName: { branchId: { stageName: value } } }) — this personal view's
+  // location-scoping infra above (personalSelectedLocation, the switcher) was built before
+  // that migration and never updated for it, so every KPI/chart/table below was reading
+  // data[courseName][stageName] directly against the new shape, silently missing every
+  // stage and rendering 0/dash regardless of role or how much real data existed. Mirrors
+  // EntryPage.jsx's own getCourseStageMap: scopes to whichever single location the
+  // switcher is on (or the viewer's only location, or none if they have none assigned).
+  const getCourseStageMap = (courseName) => data[courseName]?.[personalSelectedLocation] || {};
+
   const adminEnteredCourseNames = appUser?.role === 'admin'
     ? Object.keys(data).filter(courseName =>
-        Object.values(data[courseName] || {}).some(v => v > 0)
+        Object.values(getCourseStageMap(courseName)).some(v => v > 0)
       )
     : null;
 
@@ -465,7 +478,7 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
   const visibleStages = stages.filter(s => s.active !== false);
 
   const stageTotal = (stageName) =>
-    accessibleCourses.reduce((a, c) => a + (data[c.name]?.[stageName] || 0), 0);
+    accessibleCourses.reduce((a, c) => a + (getCourseStageMap(c.name)[stageName] || 0), 0);
   const stagesTotalByNames = (names) =>
     names.reduce((a, n) => a + stageTotal(n), 0);
 
@@ -476,12 +489,12 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
 
   useEffect(() => {
     const handler = () => {
-      exportCSV(data, accessibleCourses, visibleStages, targets,
+      exportCSV(getCourseStageMap, accessibleCourses, visibleStages, targets,
         appUser, month, year, selectedCourseId, courses);
     };
     window.addEventListener('dxb-export-dashboard', handler);
     return () => window.removeEventListener('dxb-export-dashboard', handler);
-  }, [data, accessibleCourses, visibleStages, targets,
+  }, [data, personalSelectedLocation, accessibleCourses, visibleStages, targets,
     appUser, month, year, selectedCourseId, courses]);
 
   if (loading) {
@@ -632,12 +645,12 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
 
         {/* Charts */}
         <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 16 }}>
-          <FunnelChart data={data} stages={visibleStages} accessibleCourses={accessibleCourses} totalTarget={totalTarget} isMobile={isMobile} />
-          <PillarPanel data={data} accessibleCourses={accessibleCourses} targets={targets} />
+          <FunnelChart getStageMap={getCourseStageMap} stages={visibleStages} accessibleCourses={accessibleCourses} totalTarget={totalTarget} isMobile={isMobile} />
+          <PillarPanel getStageMap={getCourseStageMap} accessibleCourses={accessibleCourses} targets={targets} />
         </div>
 
         {/* Course Summary */}
-        <CourseSummary data={data} accessibleCourses={accessibleCourses} targets={targets} />
+        <CourseSummary getStageMap={getCourseStageMap} accessibleCourses={accessibleCourses} targets={targets} />
 
       </div>
       {personalLocationModalOpen && (
@@ -677,7 +690,7 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
   );
 }
 
-function CourseSummary({ data, accessibleCourses, targets }) {
+function CourseSummary({ getStageMap, accessibleCourses, targets }) {
   const sorted = [...accessibleCourses].sort((a, b) => {
     const pillarDiff = PILLAR_LIST.indexOf(a.pillar) - PILLAR_LIST.indexOf(b.pillar);
     if (pillarDiff !== 0) return pillarDiff;
@@ -685,7 +698,7 @@ function CourseSummary({ data, accessibleCourses, targets }) {
   });
 
   const rows = sorted.map(c => {
-    const cd = data[c.name] || {};
+    const cd = getStageMap(c.name);
     const inquiry   = cd['Inquiry'] || 0;
     const leads     = (cd['Lead (Contacted)'] || 0) + (cd['Lead Connected'] || 0);
     const prospects = (cd['Prospect'] || 0) + (cd['Hot Prospect'] || 0);
@@ -791,7 +804,7 @@ function CourseSummary({ data, accessibleCourses, targets }) {
   );
 }
 
-function exportCSV(data, accessibleCourses, visibleStages, targets,
+function exportCSV(getStageMap, accessibleCourses, visibleStages, targets,
   appUser, month, year, selectedCourseId, courses) {
   const exportCourses = selectedCourseId
     ? accessibleCourses.filter(c => c.id === selectedCourseId)
@@ -804,7 +817,7 @@ function exportCSV(data, accessibleCourses, visibleStages, targets,
     const target = (targets || []).find(t => t.courseId === c.id)?.target || 0;
     return [
       c.pillar, c.name,
-      ...visibleStages.map(s => data[c.name]?.[s.name] || 0),
+      ...visibleStages.map(s => getStageMap(c.name)[s.name] || 0),
       target,
     ];
   });

@@ -619,15 +619,33 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     setStageModal(null);
   };
 
-  // With a specific location selected, a target is read/written scoped to that location
-  // (courseId#branchId#intake). With "All Locations", Target is a read-only sum across every
-  // location-tagged row for that course — legacy rows with no branchId are excluded from that
-  // sum, and (reusing the exact same allCourseBranchActive Set the entry-data aggregation
-  // above uses, not a separate implementation) a row only counts while the CURRENTLY VIEWED
-  // intake is before that course+location pair's disabledFrom (or it has none) — chronology-
-  // aware, same rule as the entry-data sum, so this needed no separate change when
-  // allCourseBranchActive itself became intake-aware.
+  // Personal view (mirrors getCourseStageMap's own isAdminOrManager split above): a
+  // regular person only ever sees targets for THEIR OWN location(s), scoped by
+  // personalSelectedLocation — which already collapses to their one location when they
+  // have exactly one (the common case), or to whichever of their locations the personal
+  // switcher is currently on when they have 2+. Deliberately does NOT touch
+  // allCourseBranchActive/allCourseBranchRows: that Set is Team-View-only aggregation
+  // data, fetched by an effect gated on `if (!isAdminOrManager) return;` — for a real
+  // 'user'-role person that fetch never runs, so allCourseBranchRows stays permanently
+  // [] and allCourseBranchActive permanently empty. Reading it here would silently zero
+  // out every personal Target regardless of real data (the exact bug this replaces).
+  // Also never falls through to summing "every active location system-wide" — a person
+  // should only ever see their OWN location's number, not other locations they have no
+  // connection to, even if the course happens to also run there.
+  //
+  // With a specific TEAM location selected, a target is read/written scoped to that
+  // location (courseId#branchId#intake). With "All Locations", Target is a read-only sum
+  // across every location-tagged row for that course — legacy rows with no branchId are
+  // excluded from that sum, and (reusing the exact same allCourseBranchActive Set the
+  // entry-data aggregation above uses, not a separate implementation) a row only counts
+  // while the CURRENTLY VIEWED intake is before that course+location pair's disabledFrom
+  // (or it has none) — chronology-aware, same rule as the entry-data sum, so this needed
+  // no separate change when allCourseBranchActive itself became intake-aware.
   const getCourseTarget = (courseId) => {
+    if (!isAdminOrManager) {
+      const t = (targets || []).find(t => t.courseId === courseId && t.branchId === personalSelectedLocation);
+      return t?.target ?? 0;
+    }
     if (!teamSelectedLocation) {
       return (targets || [])
         .filter(t => t.courseId === courseId && t.branchId != null && allCourseBranchActive.has(`${courseId}#${t.branchId}`))
