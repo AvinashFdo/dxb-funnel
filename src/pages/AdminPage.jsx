@@ -177,6 +177,19 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
     return acc;
   }, {});
 
+  // Course Availability manages per-location rows independently of a course's own GLOBAL
+  // active/disabledFrom state — a globally-disabled course can still have real per-location
+  // data worth managing, or an admin may want to reverse the global disable, so it must
+  // stay visible/manageable here. Deliberately NOT filtered by active like coursesByPillar
+  // above, which is used only for the user-assignment picker (LocationCourseSection), where
+  // offering a globally-inactive course as a brand-new assignment doesn't make sense.
+  const courseAvailabilityByPillar = PILLAR_LIST.reduce((acc, pillar) => {
+    acc[pillar] = (courses || [])
+      .filter(c => c.pillar === pillar)
+      .sort((a, b) => a.order - b.order);
+    return acc;
+  }, {});
+
   const activeBranches = (branches || [])
     .filter(b => b.active !== false)
     .sort((a, b) => a.order - b.order);
@@ -461,7 +474,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
   // checkbox) — only courses that already have a row go through ONE shared intake-picker
   // modal, applied to all of them together on confirm.
   const handleToggleAllCourseBranchesInPillar = (pillar, nextActive) => {
-    const pillarCourses = coursesByPillar[pillar] || [];
+    const pillarCourses = courseAvailabilityByPillar[pillar] || [];
     if (nextActive) {
       pillarCourses.forEach(course => handleToggleCourseBranch(course.id, true));
       return;
@@ -942,7 +955,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                 ) : (
                   <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 12, marginTop: 12 }}>
                     {PILLAR_LIST.map(pillar => {
-                      const pillarCourses = coursesByPillar[pillar] || [];
+                      const pillarCourses = courseAvailabilityByPillar[pillar] || [];
                       if (pillarCourses.length === 0) return null;
                       const allAvailable = pillarCourses.length > 0 &&
                         pillarCourses.every(c => courseBranches.find(cb => cb.courseId === c.id && cb.branchId === selectedBranchId)?.active === true);
@@ -969,8 +982,9 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                             {pillarCourses.map(course => {
                               const isAvailable = courseBranches.find(cb => cb.courseId === course.id && cb.branchId === selectedBranchId)?.active === true;
                               const isSaving = savingCourseIds.has(course.id);
+                              const isGloballyDisabled = course.active === false;
                               return (
-                                <label key={course.id} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, color: 'var(--text2)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                                <label key={course.id} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, color: isGloballyDisabled ? 'var(--text3)' : 'var(--text2)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
                                   <input
                                     type="checkbox"
                                     checked={isAvailable}
@@ -980,6 +994,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                                       : openDisableModal([course.id], course.name)}
                                   />
                                   {course.name}
+                                  {isGloballyDisabled && <span style={{ fontSize: 10, color: 'var(--text3)', fontStyle: 'italic' }}>(globally disabled)</span>}
                                   {isSaving && <span style={{ fontSize: 10, color: 'var(--text3)' }}>(saving…)</span>}
                                 </label>
                               );

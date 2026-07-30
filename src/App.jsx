@@ -46,6 +46,19 @@ function App() {
   const [teamSelectedLocation, setTeamSelectedLocation] = useState(null);
   const [viewMode, setViewMode] = useState('default');
 
+  // Toggling My User View OFF while sitting on the 'dashboard' sub-tab leaves currentPage
+  // pointing at a tab that no longer exists in admin/manager's top-level nav (SubBar.jsx
+  // only shows 'dashboard' when the effective role is 'user') — the page itself still
+  // renders fine (App.jsx's routing switch has no guard), but no tab appears highlighted
+  // until the admin clicks something else. Reset to 'entry' (the app's normal landing tab
+  // for admin/manager) whenever that specific mismatch would occur.
+  const handleViewModeChange = (nextMode) => {
+    if (nextMode !== 'user' && currentPage === 'dashboard') {
+      setCurrentPage('entry');
+    }
+    setViewMode(nextMode);
+  };
+
   const handleExport = () => {
     if (currentPage === 'dashboard') {
       window.dispatchEvent(new CustomEvent('dxb-export-dashboard'));
@@ -252,8 +265,8 @@ function App() {
       case 'admin':
         return (appUser.role === 'admin' || appUser.role === 'manager')
           ? <AdminPage appUser={appUser} courses={courses} refreshAppUser={refreshAppUser} />
-          : <EntryPage appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={setViewMode} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
-      default:          return <EntryPage     appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={setViewMode} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
+          : <EntryPage appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={handleViewModeChange} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
+      default:          return <EntryPage     appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={handleViewModeChange} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
     }
   })();
 

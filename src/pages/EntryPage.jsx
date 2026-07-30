@@ -64,6 +64,11 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [courseNameInput, setCourseNameInput]   = useState('');
   const [addingCoursePillar, setAddingCoursePillar] = useState(null);
   const [newCourseName, setNewCourseName]           = useState('');
+  // Global (All Locations) course disable — intake-picker modal, same pattern as
+  // AdminPage.jsx's Course Availability disable modal, duplicated rather than shared (this
+  // codebase has no shared modal component library; the location-switcher modal below is
+  // duplicated the same way). { courseId, courseName, month, year } | null.
+  const [disableModal, setDisableModal] = useState(null);
   const [localTargets, setLocalTargets]             = useState({});
   const [teamUsers, setTeamUsers]                   = useState([]);
   // Raw per-user payload for the currently-viewed intake — the same response the aggregation
@@ -169,24 +174,30 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const currentLocationTarget = isAdminOrManager ? teamSelectedLocation : personalSelectedLocation;
   const locationCourseIdsValid = locationCourseIds !== null && locationCourseIdsForRef.current === currentLocationTarget;
 
+  // Resolves the disabledFrom value relevant to whichever context is currently being
+  // viewed: the course's own GLOBAL disabledFrom for "All Locations", or that specific
+  // location's course-branch disabledFrom for one selected location (only trusted once
+  // locationCourseIdsValid — it's populated in the same fetch as locationCourseIds above,
+  // so it shares that provenance guarantee; during a location-switch transition, treat as
+  // not-yet-disabled rather than risk a stale location's disabledFrom). Shared by
+  // coursesByPillar's filter below (legacy active-only fallback) and the render further
+  // down (greyed-out row / read-only stage cells), so both always agree on the same
+  // effective disabledFrom for a course.
+  const getCourseDisabledFrom = (course) => currentLocationTarget
+    ? (locationCourseIdsValid ? (locationCourseDisabledFrom.get(course.id) ?? null) : null)
+    : (course.disabledFrom ?? null);
+
   const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
     acc[pillar] = (courses || [])
       .filter(c => {
         if (c.pillar !== pillar) return false;
 
-        // Primary gate: disabledFrom, checked against the intake currently being viewed. "All
-        // Locations" uses the course's own GLOBAL disabledFrom (funnel-courses); a specific
-        // location uses that location's own course-branch disabledFrom instead (only trusted
-        // once locationCourseIdsValid — it's populated in the same fetch as locationCourseIds
-        // above, so it shares that provenance guarantee; during a location-switch transition,
-        // treat as not-yet-disabled rather than risk a stale location's disabledFrom).
-        // Unconditional — no everHadData exception — per the confirmed business rule that
-        // disabling is always a before-the-intake decision, never mid-intake, so there's no
-        // "but it has real data this intake" case to reconcile here.
-        const disabledFrom = currentLocationTarget
-          ? (locationCourseIdsValid ? (locationCourseDisabledFrom.get(c.id) ?? null) : null)
-          : (c.disabledFrom ?? null);
-        if (disabledFrom && isIntakeAtOrAfter({ year, month }, disabledFrom)) return false;
+        // disabledFrom no longer HIDES a row at all, at any intake — a disabled course's row
+        // always shows, greyed out and read-only from its disable point onward (see
+        // isDisabledForViewedIntake in the render below). It's still computed here, though,
+        // for the legacy active-only fallback immediately below, which needs to know whether
+        // a real disabledFrom exists at all.
+        const disabledFrom = getCourseDisabledFrom(c);
 
         // Team View only: once a course has EVER had real, non-zero entered data, its row is
         // never hidden again by a disable action (global or per-location), regardless of which
@@ -200,7 +211,14 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
             ? coursesWithDataPairs.has(`${c.name}#${currentLocationTarget}`)
             : (branches || []).some(b => coursesWithDataPairs.has(`${c.name}#${b.id}`))
         );
-        if (c.active === false && !editMode && !everHadData) return false;
+        // Legacy fallback ONLY: applies purely to the plain `active` flag, and only when there
+        // is NO disabledFrom to compare against at all (a course/location deactivated before
+        // this feature existed, or by some other means, with no chronology recorded) — such a
+        // row has no disable-point to grey out FROM, so it stays hidden outright, same as
+        // before this feature existed. A course WITH a real disabledFrom is never hidden here
+        // (or anywhere in this filter) — see isDisabledForViewedIntake in the render below,
+        // which greys it out and locks its cells instead of removing the row.
+        if (!disabledFrom && c.active === false && !editMode && !everHadData) return false;
         if (userCourseIds !== null && !userCourseIds.includes(c.id)) return false;
         if (locationCourseIdsValid && !locationCourseIds.has(c.id) && !everHadData) return false;
         return true;
@@ -589,6 +607,25 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     });
   };
 
+  // Disabling opens the same intake-picker pattern as AdminPage.jsx's Course Availability
+  // modal — this is the only entry point that ever calls updateCourse with active: false,
+  // so disabledFrom is always a real, chosen value, never omitted. Defaults to whichever
+  // intake is CURRENTLY BEING VIEWED here (year/month, already in scope), the same "current
+  // intake" concept this page already exposes, rather than a separate fetch of the global
+  // current-intake setting AdminPage.jsx reads for its own equivalent modal.
+  const openDisableModal = (course) => {
+    setDisableModal({ courseId: course.id, courseName: course.name, month, year });
+  };
+
+  const confirmDisableCourse = () => {
+    if (!disableModal) return;
+    const { courseId, month: disableMonth, year: disableYear } = disableModal;
+    setDisableModal(null);
+    updateCourse(courseId, { active: false, disabledFrom: { month: disableMonth, year: disableYear } })
+      .then(() => refreshCourses())
+      .catch(() => {});
+  };
+
   const handleAddCourse = (pillar) => {
     const name = newCourseName.trim();
     if (!name) return;
@@ -943,9 +980,18 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                     </td>
                   </tr>
                   {(coursesByPillar[pillar] || []).map(course => {
-                    if (!editMode && course.active === false) return null;
+                    // A course disabled via a real disabledFrom NEVER hides here, at any
+                    // intake or editMode state — see isDisabledForViewedIntake just below,
+                    // which greys the row out and locks its cells instead of removing it.
+                    // Only a LEGACY plain-inactive course (active: false with no disabledFrom
+                    // recorded at all — matching coursesByPillar's own legacy fallback above)
+                    // keeps its original behavior: hidden outside edit mode.
+                    const courseDisabledFrom = getCourseDisabledFrom(course);
+                    const isDisabledForViewedIntake = !!(courseDisabledFrom && isIntakeAtOrAfter({ year, month }, courseDisabledFrom));
+                    if (!editMode && course.active === false && !course.disabledFrom && !isDisabledForViewedIntake) return null;
+                    const isGreyedOut = isDisabledForViewedIntake || (editMode && course.active === false && !course.disabledFrom);
                     return (
-                    <tr key={course.id} style={editMode && course.active === false ? { opacity: 0.55, background: 'var(--surface2)' } : undefined}>
+                    <tr key={course.id} style={isGreyedOut ? { opacity: 0.55, background: 'var(--surface2)' } : undefined}>
                       <td style={isMobile ? { position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' } : {}}>
                         {editMode ? (
                           editingCourse === pillar + '::' + course.name ? (
@@ -1003,9 +1049,16 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                     title={course.active === false ? 'Activate program' : 'Deactivate program'}
                                     style={{ background: 'none', border: 'none', cursor: 'pointer', color: course.active === false ? 'var(--text3)' : 'var(--accent)', padding: '2px 4px', borderRadius: 4, display: 'flex', alignItems: 'center' }}
                                     onClick={() => {
-                                      updateCourse(course.id, { active: !course.active })
-                                        .then(() => refreshCourses())
-                                        .catch(() => {});
+                                      if (course.active === false) {
+                                        // Re-enabling is instant and always clears disabledFrom
+                                        // back to null — an active course has no "disabled
+                                        // from" intake.
+                                        updateCourse(course.id, { active: true, disabledFrom: null })
+                                          .then(() => refreshCourses())
+                                          .catch(() => {});
+                                      } else {
+                                        openDisableModal(course);
+                                      }
                                     }}
                                   >
                                     {course.active === false ? (
@@ -1073,7 +1126,13 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                       </td>
                       {visibleStages.map(stage => {
                         const val = getCourseStageMap(course.name)[stage.name] || 0;
-                        const inactive = editMode && course.active === false;
+                        // Locks the +/- stepper buttons (see the shared generic stepper below,
+                        // used by both the personal view's own entry and Team View's
+                        // person-aware Inquiry edit): the legacy editMode+active===false case,
+                        // same as before, OR isDisabledForViewedIntake — a course past its
+                        // disable point stays locked regardless of editMode, since the toggle
+                        // (not this row's own entry cells) is the mechanism to reverse it.
+                        const inactive = (editMode && course.active === false) || isDisabledForViewedIntake;
                         const isInquiry = stage.name === 'Inquiry';
 
                         if (isCalculatedStage(stage.name)) {
@@ -1101,7 +1160,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                         }
 
                         if (stage.name === 'Target') {
-                          const targetEditable = editMode && appUser?.role === 'admin' && !!teamSelectedLocation;
+                          const targetEditable = editMode && appUser?.role === 'admin' && !!teamSelectedLocation && !isDisabledForViewedIntake;
                           return (
                             <td key={stage.name}>
                               {targetEditable ? (
@@ -1191,7 +1250,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                         const inquiryCellKey = `${course.name}#${teamSelectedLocation}`;
                         const inquiryCandidates = isTeamInquiryEdit ? getInquiryEditCandidates(course.name, teamSelectedLocation) : [];
                         const inquiryNoCandidates = isTeamInquiryEdit && inquiryCandidates.length === 0;
-                        const inquiryLocked = inquiryIncreaseOnly || inquiryNoCandidates;
+                        const inquiryLocked = inquiryIncreaseOnly || inquiryNoCandidates || isDisabledForViewedIntake;
                         // While THIS specific cell is the one actively being edited (see
                         // activeInquiryEdit above), show and edit that person's own real
                         // number instead of the combined aggregate; every other cell — and
@@ -1502,6 +1561,65 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                   )}
                 </button>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Disable program (All Locations) — intake picker, same pattern as AdminPage.jsx's
+          Course Availability disable modal */}
+      {disableModal && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setDisableModal(null)}>
+          <div className="modal">
+            <div className="modal-header">
+              <span className="modal-title">Disable {disableModal.courseName}</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setDisableModal(null)}>✕</button>
+            </div>
+            <div className="modal-body">
+              <div style={{ fontSize: 13, color: 'var(--text2)', marginBottom: 14 }}>
+                From which intake should {disableModal.courseName} become unavailable?
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Intake</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {['Feb', 'Jun', 'Oct'].map(m => (
+                    <button
+                      key={m}
+                      onClick={() => setDisableModal(d => ({ ...d, month: m }))}
+                      style={{
+                        padding: '4px 12px',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        fontFamily: 'var(--font)',
+                        borderRadius: 100,
+                        border: disableModal.month === m ? 'none' : '1px solid var(--border2)',
+                        background: disableModal.month === m ? 'var(--accent)' : 'transparent',
+                        color: disableModal.month === m ? '#fff' : 'var(--text2)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s',
+                      }}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                  <select
+                    className="form-select"
+                    style={{ width: 90 }}
+                    value={disableModal.year}
+                    onChange={e => setDisableModal(d => ({ ...d, year: Number(e.target.value) }))}
+                  >
+                    {(() => {
+                      const CY = new Date().getFullYear();
+                      const opts = [];
+                      for (let y = 2026; y <= CY + 1; y++) opts.push(y);
+                      return opts.map(y => <option key={y} value={y}>{y}</option>);
+                    })()}
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" onClick={() => setDisableModal(null)}>Cancel</button>
+              <button className="btn btn-primary" onClick={confirmDisableCourse}>Confirm</button>
             </div>
           </div>
         </div>
