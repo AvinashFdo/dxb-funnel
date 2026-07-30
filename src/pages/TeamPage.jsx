@@ -59,7 +59,7 @@ function calcForecast(courseData) {
   const appSent     = courseData?.['Application Sent'] || 0;
   const hotProspect = courseData?.['Hot Prospect'] || 0;
   const approved    = courseData?.['Approved'] || 0;
-  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect) + (0.98 * approved));
+  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect) + approved);
 }
 
 function emptyAgg() {

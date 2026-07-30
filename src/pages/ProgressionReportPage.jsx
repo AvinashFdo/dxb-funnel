@@ -234,7 +234,7 @@ function calcForecast(courseData) {
   const appSent     = courseData?.['Application Sent'] || 0;
   const hotProspect = courseData?.['Hot Prospect'] || 0;
   const approved    = courseData?.['Approved'] || 0;
-  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect) + (0.98 * approved));
+  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect) + approved);
 }
 
 function calcVariance(courseData) {
@@ -950,6 +950,27 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
               style={filterControlStyle}
             />
           </div>
+
+          {(selectedEmail || selectedCourseIds !== null || startDate || endDate) && (
+            <div>
+              {/* Invisible label keeps the button aligned with the controls beside it,
+                  same trick as the "to" separator above. */}
+              <label className="form-label" style={{ visibility: 'hidden' }}>&nbsp;</label>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setSelectedEmail(null);
+                  setSelectedCourseIds(null);
+                  setStartDate('');
+                  setEndDate('');
+                }}
+                style={{ whiteSpace: 'nowrap' }}
+              >
+                Clear filters
+              </button>
+            </div>
+          )}
         </div>
 
         {locationModalOpen && (
