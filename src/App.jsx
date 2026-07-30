@@ -174,7 +174,8 @@ function App() {
         name: accounts[0]?.name || email,
         role: 'admin',
         pillars: ['Aviation', 'Built Environment', 'Tech', 'Business'],
-        courses: [],
+        branchIds: [],
+        coursesByBranch: {},
       });
     };
 

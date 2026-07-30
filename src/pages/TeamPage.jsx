@@ -81,19 +81,51 @@ function getCourseTargetValue(targets, courseId, teamSelectedLocation) {
   return t?.target ?? 0;
 }
 
-function aggregateTeamData(teamEntries, activeEmails) {
+// Since the multi-location redesign, dxb-funnel's payload is nested per-location
+// ({ courseName: { branchId: { stageName: value } } }), not the old flat
+// { courseName: { stageName: value } } shape. With a specific location selected, this
+// scopes to just that location's numbers; with no location selected (this page has no
+// location switcher of its own yet — see CLAUDE.md), it sums across every branchId the
+// user holds data for under this course. Unlike EntryPage.jsx's equivalent "All Locations"
+// sum, this does NOT yet gate a location's contribution by that course-branch pair's
+// disabledFrom/active status (allCourseBranchActive) — out of scope for this fix, which is
+// about reading the correct nested shape, not about disable-chronology.
+function getCourseStageMap(payload, courseName, teamSelectedLocation) {
+  const byBranch = payload?.[courseName] || {};
+  if (teamSelectedLocation) return byBranch[teamSelectedLocation] || {};
+  const merged = {};
+  Object.values(byBranch).forEach(stageMap => {
+    Object.entries(stageMap || {}).forEach(([stage, val]) => {
+      merged[stage] = (merged[stage] || 0) + (val || 0);
+    });
+  });
+  return merged;
+}
+
+// A user's assigned course IDs, replacing the old flat `userRecord.courses` field (which
+// no longer exists — see coursesByBranch under DynamoDB tables in CLAUDE.md). With a
+// specific location selected, scoped to just that location's assignment; with none
+// selected, the union across every location the user is assigned to.
+function getUserCourseIds(userRecord, teamSelectedLocation) {
+  if (!userRecord) return [];
+  if (teamSelectedLocation) return userRecord.coursesByBranch?.[teamSelectedLocation] || [];
+  return Object.values(userRecord.coursesByBranch || {}).flat();
+}
+
+function aggregateTeamData(teamEntries, activeEmails, teamSelectedLocation) {
   const agg = emptyAgg();
   Object.entries(teamEntries)
     .filter(([email]) => activeEmails.has(email))
     .forEach(([, entry]) => {
-    const payload = entry?.payload || {};
-    Object.entries(payload).forEach(([course, stages]) => {
-      if (!agg[course]) agg[course] = {};
-      Object.entries(stages).forEach(([stage, val]) => {
-        agg[course][stage] = (agg[course][stage] || 0) + (val || 0);
+      const payload = entry?.payload || {};
+      Object.keys(payload).forEach(course => {
+        if (!agg[course]) agg[course] = {};
+        const stageMap = getCourseStageMap(payload, course, teamSelectedLocation);
+        Object.entries(stageMap).forEach(([stage, val]) => {
+          agg[course][stage] = (agg[course][stage] || 0) + (val || 0);
+        });
       });
     });
-  });
   return agg;
 }
 
@@ -147,10 +179,10 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
   // Reps counted toward every aggregate below: active users, narrowed to the selected location (if any)
   const activeUserEmails = new Set(
     users
-      .filter(u => !teamSelectedLocation || u.branchId === teamSelectedLocation)
+      .filter(u => !teamSelectedLocation || u.branchIds?.includes(teamSelectedLocation))
       .map(u => u.email)
   );
-  const agg = aggregateTeamData(teamEntries, activeUserEmails);
+  const agg = aggregateTeamData(teamEntries, activeUserEmails, teamSelectedLocation);
 
   // Derived labels for member/course filter
   const selectedMemberRecord = teamSelectedEmail
@@ -161,7 +193,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
   // selected member isn't actually assigned to the selected location, none of their
   // data should ever surface, regardless of which courses that location happens to offer.
   const memberExcludedByLocation = !!(
-    teamSelectedEmail && teamSelectedLocation && selectedMemberRecord?.branchId !== teamSelectedLocation
+    teamSelectedEmail && teamSelectedLocation && !selectedMemberRecord?.branchIds?.includes(teamSelectedLocation)
   );
 
   const filteredCourses = (() => {
@@ -174,7 +206,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
     if (teamSelectedEmail) {
       const userRecord = users.find(u => u.email === teamSelectedEmail);
       if (userRecord) {
-        const userCourseIds = userRecord.courses || [];
+        const userCourseIds = getUserCourseIds(userRecord, teamSelectedLocation);
         if (userCourseIds.length > 0) {
           const memberPayload = teamEntries[teamSelectedEmail]?.payload || {};
           // Keep a course if it's part of the member's current assignment OR they have
@@ -182,7 +214,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
           // current assignment alone must never hide genuine historical entries.
           list = list.filter(c =>
             userCourseIds.includes(c.id) ||
-            Object.values(memberPayload[c.name] || {}).some(v => v > 0)
+            Object.values(getCourseStageMap(memberPayload, c.name, teamSelectedLocation)).some(v => v > 0)
           );
         }
       }
@@ -196,7 +228,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
     const entry = teamEntries[teamSelectedEmail];
     const payload = entry?.payload || {};
     const result = {};
-    filteredCourses.forEach(c => { result[c.name] = payload[c.name] || {}; });
+    filteredCourses.forEach(c => { result[c.name] = getCourseStageMap(payload, c.name, teamSelectedLocation); });
     return result;
   })();
 
@@ -230,13 +262,13 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
     const p          = entry?.payload || {};
     const userRecord = users.find(u => u.email === email);
     const name       = userRecord?.name || entry?.name || email;
-    const courseIds  = userRecord?.courses || [];
-    const enr = filteredCourses.reduce((a, c) => a + (p[c.name]?.['Enrolled'] || 0), 0);
-    const inq = filteredCourses.reduce((a, c) => a + (p[c.name]?.['Inquiry'] || 0), 0);
+    const courseIds  = getUserCourseIds(userRecord, teamSelectedLocation);
+    const enr = filteredCourses.reduce((a, c) => a + (getCourseStageMap(p, c.name, teamSelectedLocation)['Enrolled'] || 0), 0);
+    const inq = filteredCourses.reduce((a, c) => a + (getCourseStageMap(p, c.name, teamSelectedLocation)['Inquiry'] || 0), 0);
     const memberTarget = (() => {
       const relevantCourses = filteredCourses.filter(c => {
         if (userRecord?.role === 'admin') {
-          const courseData = p[c.name] || {};
+          const courseData = getCourseStageMap(p, c.name, teamSelectedLocation);
           return Object.values(courseData).some(v => v > 0);
         }
         return courseIds.includes(c.id);
@@ -251,7 +283,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
         const userRecord = users.find(u => u.email === m.email);
         if (!userRecord) return false;
         if (userRecord.role === 'admin') return true;
-        const userCourseIds = userRecord.courses || [];
+        const userCourseIds = getUserCourseIds(userRecord, teamSelectedLocation);
         return (courses || []).some(c =>
           c.active !== false &&
           c.pillar === teamSelectedPillar &&
@@ -415,12 +447,12 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                   if (!userRecord || userRecord.role === 'admin') {
                     list = (courses || []).filter(c => c.active !== false);
                   } else {
-                    const userCourseIds = userRecord.courses || [];
+                    const userCourseIds = getUserCourseIds(userRecord, teamSelectedLocation);
                     const memberPayload = teamEntries[teamSelectedEmail]?.payload || {};
                     list = (courses || []).filter(c =>
                       c.active !== false && (
                         userCourseIds.includes(c.id) ||
-                        Object.values(memberPayload[c.name] || {}).some(v => v > 0)
+                        Object.values(getCourseStageMap(memberPayload, c.name, teamSelectedLocation)).some(v => v > 0)
                       )
                     );
                   }
@@ -736,7 +768,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                   const memberPayload = memberEntry?.payload || {};
                   const memberCourses = filteredCourses.filter(c => {
                     if (teamSelectedCourseId) return true;
-                    const d = memberPayload[c.name] || {};
+                    const d = getCourseStageMap(memberPayload, c.name, teamSelectedLocation);
                     return Object.values(d).some(v => v > 0);
                   });
                   return memberCourses.length === 0 ? (
@@ -759,7 +791,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                       </thead>
                       <tbody>
                         {memberCourses.map(c => {
-                          const d = memberPayload[c.name] || {};
+                          const d = getCourseStageMap(memberPayload, c.name, teamSelectedLocation);
                           const courseTarget = getCourseTarget(c.id);
                           const enrolled = d['Enrolled'] || 0;
                           const pct = courseTarget > 0 ? Math.round((enrolled / courseTarget) * 100) : null;
@@ -805,7 +837,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                     .map(([email, entry]) => {
                       const userRecord = users.find(u => u.email === email);
                       const memberName = userRecord?.name || entry?.name || email;
-                      const courseData = entry?.payload?.[selectedCourse?.name] || {};
+                      const courseData = getCourseStageMap(entry?.payload, selectedCourse?.name, teamSelectedLocation);
                       return { email, name: memberName, courseData };
                     })
                     .filter(m => Object.values(m.courseData).some(v => v > 0));
@@ -976,11 +1008,11 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                       })
                       .map(c => {
                         const enrolled = teamSelectedEmail
-                          ? (teamEntries[teamSelectedEmail]?.payload?.[c.name]?.['Enrolled'] || 0)
+                          ? (getCourseStageMap(teamEntries[teamSelectedEmail]?.payload, c.name, teamSelectedLocation)['Enrolled'] || 0)
                           : Object.entries(teamEntries)
                               .filter(([email]) => activeUserEmails.has(email))
                               .reduce((sum, [, entry]) =>
-                                sum + (entry?.payload?.[c.name]?.['Enrolled'] || 0), 0);
+                                sum + (getCourseStageMap(entry?.payload, c.name, teamSelectedLocation)['Enrolled'] || 0), 0);
                         const courseTarget = getCourseTarget(c.id);
                         const barWidth = courseTarget > 0
                           ? Math.min(100, (enrolled / courseTarget) * 100)
@@ -1052,8 +1084,9 @@ function exportTeamCSV(teamEntries, filteredCourses, visibleStages,
     const headers = ['Program', 'Pillar', ...stageNames, 'Target'];
     const rows = filteredCourses.map(c => {
       const target = getCourseTargetValue(targets, c.id, teamSelectedLocation);
+      const stageMap = getCourseStageMap(payload, c.name, teamSelectedLocation);
       return [c.name, c.pillar,
-        ...stageNames.map(s => payload[c.name]?.[s] || 0),
+        ...stageNames.map(s => stageMap[s] || 0),
         target];
     });
     const csv = [headers, ...rows].map(r => r.join(',')).join('\n');
@@ -1067,7 +1100,7 @@ function exportTeamCSV(teamEntries, filteredCourses, visibleStages,
     const rows = [];
     const activeEmails = new Set(
       users
-        .filter(u => !teamSelectedLocation || u.branchId === teamSelectedLocation)
+        .filter(u => !teamSelectedLocation || u.branchIds?.includes(teamSelectedLocation))
         .map(u => u.email)
     );
     Object.entries(teamEntries)
@@ -1078,8 +1111,9 @@ function exportTeamCSV(teamEntries, filteredCourses, visibleStages,
       const memberName = userRecord?.name || email;
       filteredCourses.forEach(c => {
         const target = getCourseTargetValue(targets, c.id, teamSelectedLocation);
+        const stageMap = getCourseStageMap(payload, c.name, teamSelectedLocation);
         rows.push([memberName, c.name, c.pillar,
-          ...stageNames.map(s => payload[c.name]?.[s] || 0),
+          ...stageNames.map(s => stageMap[s] || 0),
           target]);
       });
     });
