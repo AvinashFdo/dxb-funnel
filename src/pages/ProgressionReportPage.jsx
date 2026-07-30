@@ -301,19 +301,45 @@ function dateRange(start, end) {
   return dates;
 }
 
+// Since the multi-location redesign, a snapshot's payload is nested per-location
+// ({ courseName: { branchId: { stageName: value } } }) — copied as-is from dxb-funnel at
+// capture time (see CLAUDE.md). This page shows one selected user's OWN progression;
+// branchId null/omitted ("All Locations") sums across every location the user holds data
+// for that day, consistent with "Overall Progress" already summing across every COURSE
+// the user is assigned to; a specific branchId scopes to just that one location's numbers
+// for the day, unsummed with any other location. Returns undefined (not {}) when the
+// course (or, with a specific branchId, that location's own entry) was never touched that
+// day — preserving the same "true gap" distinction the old flat-payload code got from
+// `payload[courseName] === undefined`; collapsing straight to {} here instead would
+// wrongly turn an untouched day into a touched-with-all-zeros one (e.g. Forecast/Variance
+// flipping from a gap to a real 0).
+function getCourseStageMap(payload, courseName, branchId) {
+  const byBranch = payload?.[courseName];
+  if (byBranch === undefined) return undefined;
+  if (branchId) return byBranch[branchId];
+  const merged = {};
+  Object.values(byBranch).forEach(stageMap => {
+    Object.entries(stageMap || {}).forEach(([stage, val]) => {
+      merged[stage] = (merged[stage] || 0) + (val || 0);
+    });
+  });
+  return merged;
+}
+
 // Builds one stage's value/delta across every date in range. Target is a constant
 // (courses have no historical/dated target — only the current funnel-targets value),
 // so it never participates in delta comparisons. For every other column, a date with
-// no snapshot, or a snapshot where this course was never touched, is treated as a true
-// gap: delta lookback skips straight past it to the last date that had a real value.
-function buildStageSeries(dates, snapshotsByDate, courseName, stageName, targetValue) {
+// no snapshot, or a snapshot where this course was never touched (at the given location,
+// when one is selected), is treated as a true gap: delta lookback skips straight past it
+// to the last date that had a real value.
+function buildStageSeries(dates, snapshotsByDate, courseName, stageName, targetValue, branchId) {
   if (stageName === 'Target') {
     return dates.map(date => ({ date, value: targetValue, delta: null }));
   }
   let lastActual = null;
   return dates.map(date => {
     const snapshot = snapshotsByDate.get(date);
-    const courseData = snapshot?.payload?.[courseName];
+    const courseData = getCourseStageMap(snapshot?.payload, courseName, branchId);
     let value = null;
     if (courseData !== undefined) {
       if (stageName === 'Forecast') value = calcForecast(courseData);
@@ -431,6 +457,12 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
   const [popoverPos, setPopoverPos] = useState(null);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  // null = "All Locations" (sum across every location the selected user holds data for);
+  // a branchId = scope to just that one location. Only ever relevant/shown when the
+  // SELECTED USER (not the viewing admin) has 2+ locations — see selectedUserLocations
+  // below and the reset effect that clears this back to null whenever the user changes.
+  const [selectedLocationId, setSelectedLocationId] = useState(null);
+  const [locationModalOpen, setLocationModalOpen] = useState(false);
   const [snapshots, setSnapshots] = useState(null);
   const [loading, setLoading] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -454,12 +486,37 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
   // grid permissions, not whose data is being looked at). This matches "My User View":
   // an admin/manager is scoped to just their own assigned courses when acting as a rep,
   // and the selected person here is always treated that way, regardless of their role.
+  // Since the multi-location redesign, a user's assignment lives in coursesByBranch (keyed
+  // by branchId), not the old flat `courses` array — the program list is always the union
+  // across every location the selected person is assigned to (matching TeamPage.jsx's
+  // getUserCourseIds with no location argument), regardless of the location switcher
+  // below: which programs exist for this person doesn't change based on which location's
+  // NUMBERS you're currently viewing.
   // Memoized so the reset-on-stale-selection effect below gets a referentially stable
   // array across renders instead of a fresh literal every time.
   const selectedUserCourseIds = useMemo(
-    () => selectedUserRecord?.courses || [],
+    () => Object.values(selectedUserRecord?.coursesByBranch || {}).flat(),
     [selectedUserRecord]
   );
+
+  // The selected user's OWN locations, resolved against the branches list — this is
+  // ABOUT THE SUBJECT of the report, not the viewing admin's own branchIds, same
+  // "whose data is this" distinction selectedUserCourseIds already makes above. The
+  // location switcher below only ever appears once this is 2+; with 0 or 1, there's
+  // nothing meaningful to switch between and behavior stays exactly as it already
+  // works (sum across their one location, or nothing to sum if they have none).
+  const selectedUserLocations = useMemo(() => {
+    const ids = selectedUserRecord?.branchIds || [];
+    return ids.map(id => (branches || []).find(b => b.id === id)).filter(Boolean);
+  }, [selectedUserRecord, branches]);
+
+  // Switching users changes their whole location set, so a location picked for the
+  // previous user (which may not even exist for the new one) must never silently carry
+  // over — always reset to "All Locations" the moment the selected user changes.
+  useEffect(() => {
+    setSelectedLocationId(null);
+    setLocationModalOpen(false);
+  }, [selectedEmail]);
 
   const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
     acc[pillar] = (courses || [])
@@ -565,7 +622,7 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
   const courseSeriesData = selectedCourseObjects.map(course => {
     const targetValue = getCourseTarget(course.id);
     const seriesByStage = Object.fromEntries(
-      visibleStages.map(s => [s.name, buildStageSeries(dates, snapshotsByDate, course.name, s.name, targetValue)])
+      visibleStages.map(s => [s.name, buildStageSeries(dates, snapshotsByDate, course.name, s.name, targetValue, selectedLocationId)])
     );
     return { course, seriesByStage };
   });
@@ -587,13 +644,27 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
     ? courseSeriesData[0]?.seriesByStage
     : combinedSeriesByStage;
 
-  const displayHeading = isSingleCourseSelection
-    ? (courseSeriesData[0]?.course.name || '')
-    : 'Overall Progress (All Programs)';
-
-  const selectedUserLocationName = selectedUserRecord?.branchId
-    ? ((branches || []).find(b => b.id === selectedUserRecord.branchId)?.name || null)
+  // A specific location picked via the switcher below (only ever shown/relevant for a
+  // 2+-location user — see selectedUserLocations) — null means "All Locations".
+  const selectedLocationName = selectedLocationId
+    ? (branches || []).find(b => b.id === selectedLocationId)?.name || null
     : null;
+
+  const displayHeading = (isSingleCourseSelection
+    ? (courseSeriesData[0]?.course.name || '')
+    : 'Overall Progress (All Programs)') + (selectedLocationName ? ` — ${selectedLocationName}` : '');
+
+  // branchIds (array) replaced the old singular branchId — a person can now be assigned
+  // to more than one location, so the PDF cover line lists every one they're assigned to
+  // (comma-separated) rather than assuming exactly one — UNLESS a specific location has
+  // been picked via the switcher, in which case it shows just that one, matching the
+  // on-screen heading above.
+  const selectedUserLocationName = selectedLocationName || (() => {
+    const names = (selectedUserRecord?.branchIds || [])
+      .map(id => (branches || []).find(b => b.id === id)?.name)
+      .filter(Boolean);
+    return names.length > 0 ? names.join(', ') : null;
+  })();
 
   // Same gating as the on-screen table/chart (this only ever gets called once that
   // content is already rendered), so no separate readiness check is needed here.
@@ -830,6 +901,29 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
             </div>
           </div>
 
+          {selectedUserLocations.length >= 2 && (
+            <div>
+              <label className="form-label">Location</label>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setLocationModalOpen(true)}
+                style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 160, justifyContent: 'space-between' }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
+                    <circle cx="12" cy="10" r="3"/>
+                  </svg>
+                  {selectedLocationName || 'All Locations'}
+                </span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M6 9l6 6 6-6"/>
+                </svg>
+              </button>
+            </div>
+          )}
+
           <div>
             <label className="form-label">Start Date</label>
             <input
@@ -857,6 +951,58 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
             />
           </div>
         </div>
+
+        {locationModalOpen && (
+          <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setLocationModalOpen(false)}>
+            <div className="modal" style={{ maxWidth: 340 }}>
+              <div className="modal-header">
+                <span className="modal-title">Select Location</span>
+                <button className="btn btn-icon btn-secondary" onClick={() => setLocationModalOpen(false)}>✕</button>
+              </div>
+              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <button
+                  onClick={() => { setSelectedLocationId(null); setLocationModalOpen(false); }}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,
+                    border: 'none', cursor: 'pointer', fontSize: 13, fontFamily: 'var(--font)',
+                    background: !selectedLocationId ? 'var(--accent-lt)' : 'transparent',
+                    color: !selectedLocationId ? 'var(--accent)' : 'var(--text)',
+                    fontWeight: !selectedLocationId ? 700 : 400,
+                  }}
+                >
+                  All Locations
+                  {!selectedLocationId && (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="20 6 9 17 4 12"/>
+                    </svg>
+                  )}
+                </button>
+                {selectedUserLocations.map(b => (
+                  <button
+                    key={b.id}
+                    onClick={() => { setSelectedLocationId(b.id); setLocationModalOpen(false); }}
+                    style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                      width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,
+                      border: 'none', cursor: 'pointer', fontSize: 13, fontFamily: 'var(--font)',
+                      background: selectedLocationId === b.id ? 'var(--accent-lt)' : 'transparent',
+                      color: selectedLocationId === b.id ? 'var(--accent)' : 'var(--text)',
+                      fontWeight: selectedLocationId === b.id ? 700 : 400,
+                    }}
+                  >
+                    {b.name}
+                    {selectedLocationId === b.id && (
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="20 6 9 17 4 12"/>
+                      </svg>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {!filtersReady ? (
           <div className="empty-state">
