@@ -174,18 +174,38 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const currentLocationTarget = isAdminOrManager ? teamSelectedLocation : personalSelectedLocation;
   const locationCourseIdsValid = locationCourseIds !== null && locationCourseIdsForRef.current === currentLocationTarget;
 
+  // Earlier (more restrictive) of two disabledFrom values — a course/location is bound by
+  // whichever disable point comes FIRST, since that's the earliest intake the row must
+  // already be greyed out from. null means "not disabled at all" and loses to any real value.
+  const earlierDisabledFrom = (a, b) => {
+    if (!a) return b;
+    if (!b) return a;
+    return isIntakeAtOrAfter(a, b) ? b : a;
+  };
+
   // Resolves the disabledFrom value relevant to whichever context is currently being
-  // viewed: the course's own GLOBAL disabledFrom for "All Locations", or that specific
-  // location's course-branch disabledFrom for one selected location (only trusted once
-  // locationCourseIdsValid — it's populated in the same fetch as locationCourseIds above,
-  // so it shares that provenance guarantee; during a location-switch transition, treat as
-  // not-yet-disabled rather than risk a stale location's disabledFrom). Shared by
-  // coursesByPillar's filter below (legacy active-only fallback) and the render further
-  // down (greyed-out row / read-only stage cells), so both always agree on the same
-  // effective disabledFrom for a course.
-  const getCourseDisabledFrom = (course) => currentLocationTarget
-    ? (locationCourseIdsValid ? (locationCourseDisabledFrom.get(course.id) ?? null) : null)
-    : (course.disabledFrom ?? null);
+  // viewed. "All Locations" uses only the course's own GLOBAL disabledFrom (funnel-courses)
+  // — there's no location to combine it with. A specific location combines TWO
+  // independent disable points: that location's own course-branch disabledFrom (only
+  // trusted once locationCourseIdsValid — it's populated in the same fetch as
+  // locationCourseIds above, so it shares that provenance guarantee; during a
+  // location-switch transition, treat as not-yet-disabled rather than risk a stale
+  // location's disabledFrom) AND the course's GLOBAL disabledFrom, which applies
+  // everywhere regardless of any one location's own setting (a global disable from Team
+  // Entry's "All Locations" toggle must grey out every location, even one that was never
+  // individually disabled — the global value is safe to apply even mid-transition, since
+  // it comes from the `courses` prop directly, not a per-location fetch). Whichever of the
+  // two comes EARLIER wins, since that's the more restrictive/binding constraint — e.g. a
+  // course disabled globally from October AND at this location from an earlier June must
+  // grey out from June, not October. Shared by coursesByPillar's filter below (legacy
+  // active-only fallback) and the render further down (greyed-out row / read-only stage
+  // cells), so both always agree on the same effective disabledFrom for a course.
+  const getCourseDisabledFrom = (course) => {
+    const globalValue = course.disabledFrom ?? null;
+    if (!currentLocationTarget) return globalValue;
+    const locationValue = locationCourseIdsValid ? (locationCourseDisabledFrom.get(course.id) ?? null) : null;
+    return earlierDisabledFrom(locationValue, globalValue);
+  };
 
   const coursesByPillar = PILLAR_LIST.reduce((acc, pillar) => {
     acc[pillar] = (courses || [])
@@ -220,7 +240,16 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
         // which greys it out and locks its cells instead of removing the row.
         if (!disabledFrom && c.active === false && !editMode && !everHadData) return false;
         if (userCourseIds !== null && !userCourseIds.includes(c.id)) return false;
-        if (locationCourseIdsValid && !locationCourseIds.has(c.id) && !everHadData) return false;
+        // Same class of bug as the legacy fallback above, just for the per-location case: a
+        // course unchecked in AdminPage's Course Availability gets its course-branch row's
+        // `active` set to false alongside a real `disabledFrom` — but locationCourseIds is
+        // built ONLY from active===true rows (see the fetch effect above), so without this
+        // `!disabledFrom` guard, a course with a real disabledFrom would be hidden here
+        // unconditionally, regardless of intake, overriding isDisabledForViewedIntake's
+        // correct "not yet" answer in the render below. Only a course with NO course-branch
+        // row at this location at all, OR one with a row that's inactive with no disabledFrom
+        // recorded (legacy per-location disable, no chronology to grey out from), is hidden here.
+        if (locationCourseIdsValid && !disabledFrom && !locationCourseIds.has(c.id) && !everHadData) return false;
         return true;
       })
       .sort((a, b) => a.order - b.order);
