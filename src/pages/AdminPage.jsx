@@ -61,7 +61,7 @@ function LocationCourseSection({ locationName, courseIds, onChange, availableCou
     <>
       {selected.some(id => !availableCourseIds.has(id)) && (
         <div style={{ fontSize: 11, color: 'var(--amber)', marginTop: 8 }}>
-          Some selected programs aren&apos;t offered in this location — review below.
+          Some selected programs aren&apos;t offered in this location - review below.
         </div>
       )}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
@@ -718,7 +718,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                         <label className="form-label">Locations</label>
                         {activeBranches.length === 0 ? (
                           <div style={{ fontSize: 12, color: 'var(--text3)' }}>
-                            No locations available — add one in Manage Locations first
+                            No locations available - add one in Manage Locations first
                           </div>
                         ) : (
                           <>
@@ -736,7 +736,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                             </div>
                             {(editForm.branchIds || []).length === 0 && (
                               <div style={{ fontSize: 11, color: 'var(--amber)', marginTop: 4 }}>
-                                No locations assigned yet — please select at least one.
+                                No locations assigned yet - please select at least one.
                               </div>
                             )}
                           </>
@@ -746,7 +746,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                           {activeBranches.filter(b => (editForm.branchIds || []).includes(b.id)).map(b => (
                             <div key={b.id}>
-                              <div className="form-label" style={{ marginBottom: 4 }}>{b.name} — Program Access</div>
+                              <div className="form-label" style={{ marginBottom: 4 }}>{b.name} - Program Access</div>
                               <LocationCourseSection
                                 locationName={b.name}
                                 courseIds={editForm.coursesByBranch?.[b.id] || []}
@@ -1060,7 +1060,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                 <label className="form-label">Locations</label>
                 {activeBranches.length === 0 ? (
                   <div style={{ fontSize: 12, color: 'var(--text3)' }}>
-                    No locations available — add one in Manage Locations first
+                    No locations available - add one in Manage Locations first
                   </div>
                 ) : (
                   <>
@@ -1078,7 +1078,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                     </div>
                     {(addForm.branchIds || []).length === 0 && (
                       <div style={{ fontSize: 11, color: 'var(--amber)', marginTop: 4 }}>
-                        No locations assigned yet — please select at least one.
+                        No locations assigned yet - please select at least one.
                       </div>
                     )}
                   </>
@@ -1088,7 +1088,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                 <div className="form-group" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                   {activeBranches.filter(b => (addForm.branchIds || []).includes(b.id)).map(b => (
                     <div key={b.id}>
-                      <div className="form-label" style={{ marginBottom: 4 }}>{b.name} — Program Access</div>
+                      <div className="form-label" style={{ marginBottom: 4 }}>{b.name} - Program Access</div>
                       <LocationCourseSection
                         locationName={b.name}
                         courseIds={addForm.coursesByBranch?.[b.id] || []}

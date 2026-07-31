@@ -1561,7 +1561,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
               ))}
               {activeBranches.length === 0 && (
                 <div style={{ fontSize: 12, color: 'var(--text3)', padding: '8px 12px' }}>
-                  No locations yet — add one in Manage Locations.
+                  No locations yet - add one in Manage Locations.
                 </div>
               )}
             </div>
@@ -1669,7 +1669,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <div style={{ fontSize: 12, color: 'var(--text2)', marginBottom: 4 }}>
-                {inquiryPersonModal.courseName} — multiple people have data at this location
+                {inquiryPersonModal.courseName} - multiple people have data at this location
               </div>
               {inquiryPersonModal.candidates.map(c => (
                 <button

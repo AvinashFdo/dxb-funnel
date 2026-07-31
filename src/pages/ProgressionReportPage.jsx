@@ -652,7 +652,7 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
 
   const displayHeading = (isSingleCourseSelection
     ? (courseSeriesData[0]?.course.name || '')
-    : 'Overall Progress (All Programs)') + (selectedLocationName ? ` — ${selectedLocationName}` : '');
+    : 'Overall Progress (All Programs)') + (selectedLocationName ? ` - ${selectedLocationName}` : '');
 
   // branchIds (array) replaced the old singular branchId — a person can now be assigned
   // to more than one location, so the PDF cover line lists every one they're assigned to
@@ -1069,7 +1069,7 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
             {renderProgressionTable(displayHeading, dates, visibleStages, stages, displaySeriesByStage)}
 
             <ProgressionChart
-              title={`${displayHeading} — Trend`}
+              title={`${displayHeading} - Trend`}
               data={toChartData(dates, Object.fromEntries(
                 chartStages.map(s => [s.name, displaySeriesByStage[s.name].map(p => p.value)])
               ))}
