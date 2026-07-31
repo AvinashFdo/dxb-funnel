@@ -15,9 +15,9 @@ const DATA_TABLE    = process.env.DATA_TABLE    || 'dxb-funnel';
 const STAGES_TABLE  = process.env.STAGES_TABLE  || 'funnel-stages';
 const COURSES_TABLE  = process.env.COURSES_TABLE  || 'funnel-courses';
 const TARGETS_TABLE  = process.env.TARGETS_TABLE  || 'funnel-targets';
-const BRANCHES_TABLE       = process.env.BRANCHES_TABLE       || 'funnel-branches-dev';
-const COURSE_BRANCHES_TABLE = process.env.COURSE_BRANCHES_TABLE || 'funnel-course-branches-dev';
-const SNAPSHOTS_TABLE = process.env.SNAPSHOTS_TABLE || 'funnel-snapshots-dev';
+const BRANCHES_TABLE       = process.env.BRANCHES_TABLE       || 'funnel-branches';
+const COURSE_BRANCHES_TABLE = process.env.COURSE_BRANCHES_TABLE || 'funnel-course-branches';
+const SNAPSHOTS_TABLE = process.env.SNAPSHOTS_TABLE || 'funnel-snapshots';
 
 const MAIL_SENDER        = process.env.MAIL_SENDER;
 const AZURE_TENANT_ID    = process.env.AZURE_TENANT_ID;
