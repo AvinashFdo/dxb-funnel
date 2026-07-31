@@ -571,7 +571,14 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     if (inquirySaveTimer.current) clearTimeout(inquirySaveTimer.current);
     inquirySaveTimer.current = setTimeout(async () => {
       try {
-        await saveData(email, year, month, { [courseName]: { Inquiry: n } }, branchId);
+        // putDataEntry replaces this person's ENTIRE course+branch stage map with whatever is
+        // sent here (course/branch-level merge, not stage-level — see lambda/index.mjs) — so a
+        // bespoke { Inquiry: n } object would silently wipe every other stage (Enrolled, etc.)
+        // this person has for this course+branch. Read their full current stage map fresh at
+        // write time (same "always fresh" convention as oldPersonValue above) and override only
+        // Inquiry, mirroring buildLocationPayload's pattern for every other save path.
+        const currentStageMap = teamRawDataRef.current[email]?.payload?.[courseName]?.[branchId] || {};
+        await saveData(email, year, month, { [courseName]: { ...currentStageMap, Inquiry: n } }, branchId);
         setSave('saved');
         setTimeout(() => setSave('idle'), 2000);
       } catch {
