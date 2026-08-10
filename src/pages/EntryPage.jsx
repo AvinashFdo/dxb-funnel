@@ -97,6 +97,15 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   // called with the picked candidate's email; closing the modal without picking calls nothing,
   // so no edit happens on cancel.
   const [inquiryPersonModal, setInquiryPersonModal] = useState(null);
+  // Parallel to activeInquiryEdit/inquiryPersonModal above, for Target's own person-aware
+  // editing (targets are now per course+branchId+email+intake, see setTarget). Built as its
+  // own state pair rather than generalizing the Inquiry one, matching this codebase's existing
+  // precedent of duplicating small per-concern modals rather than forcing a shared abstraction
+  // (see the location-switcher/disable-intake-picker modals elsewhere in this file).
+  // { key: "${courseId}#${branchId}", email } | null.
+  const [activeTargetEdit, setActiveTargetEdit] = useState(null);
+  // { courseName, branchId, candidates: [{email,name}], resolve(email) } | null.
+  const [targetPersonModal, setTargetPersonModal] = useState(null);
   const [locationCourseIds, setLocationCourseIds]   = useState(null);
   const locationCourseIdsRequestId = useRef(0);
   // Which location the CURRENT locationCourseIds Set was actually fetched for — unlike
@@ -471,6 +480,11 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     setActiveInquiryEdit(null);
   }, [teamSelectedLocation, year, month]);
 
+  // Same safety net as activeInquiryEdit's effect above, for Target's own person-view cell.
+  useEffect(() => {
+    setActiveTargetEdit(null);
+  }, [teamSelectedLocation, year, month]);
+
   // isAdminOrManager/personalSelectedLocation are captured in this closure at the moment
   // triggerSave is CALLED (synchronously, from the same keystroke/click that built newData) —
   // not 800ms later when the debounced request actually fires. So if someone edits a Dubai
@@ -692,54 +706,110 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
     setStageModal(null);
   };
 
-  // Personal view (mirrors getCourseStageMap's own isAdminOrManager split above): a
-  // regular person only ever sees targets for THEIR OWN location(s), scoped by
-  // personalSelectedLocation — which already collapses to their one location when they
-  // have exactly one (the common case), or to whichever of their locations the personal
-  // switcher is currently on when they have 2+. Deliberately does NOT touch
-  // allCourseBranchActive/allCourseBranchRows: that Set is Team-View-only aggregation
+  // Targets are now per course+branchId+email+intake (setTarget's new 4-segment pk), not
+  // per course+location — each BD rep has their OWN target. localTargets is keyed
+  // "${courseId}#${branchId}#${email}" (was "${courseId}#${branchId}") for the same
+  // optimistic-write-before-refetch purpose as before, just one level more specific.
+
+  // Reads ONE specific person's own real target for a course+branchId — local optimistic
+  // override first, else whatever real row exists (0 if that person has no row at all yet).
+  const getPersonTarget = (courseId, branchId, email) => {
+    const key = `${courseId}#${branchId}#${email}`;
+    if (localTargets[key] !== undefined) return localTargets[key];
+    const t = (targets || []).find(t => t.courseId === courseId && t.branchId === branchId && t.email === email);
+    return t?.target ?? 0;
+  };
+
+  // Every email with a real target row for this course+branchId, PLUS anyone with only a
+  // not-yet-refetched local override (a candidate's very first target write, before the
+  // targets prop catches up) — so the aggregate below never misses a just-written number.
+  const getTargetContributors = (courseId, branchId) => {
+    const emails = new Set(
+      (targets || []).filter(t => t.courseId === courseId && t.branchId === branchId).map(t => t.email)
+    );
+    Object.keys(localTargets).forEach(key => {
+      const [kCourseId, kBranchId, kEmail] = key.split('#');
+      if (kCourseId === courseId && kBranchId === branchId) emails.add(kEmail);
+    });
+    return [...emails].map(email => ({
+      email,
+      name: teamUsers.find(u => u.email === email)?.name || email,
+      value: getPersonTarget(courseId, branchId, email),
+    }));
+  };
+
+  const getCourseTargetAggregate = (courseId, branchId) =>
+    getTargetContributors(courseId, branchId).reduce((sum, c) => sum + c.value, 0);
+
+  // Hover-tooltip text (native title attribute, the same lightweight-hint pattern already
+  // used elsewhere in this file — see the program rename/delete buttons above) breaking the
+  // aggregate down by contributing person. undefined (no title rendered) when nobody has a
+  // non-zero target yet, rather than showing an empty tooltip.
+  const getTargetBreakdownTitle = (courseId, branchId) => {
+    const contributors = getTargetContributors(courseId, branchId).filter(c => c.value > 0);
+    if (contributors.length === 0) return undefined;
+    return contributors.sort((a, b) => b.value - a.value).map(c => `${c.name}: ${c.value}`).join('\n');
+  };
+
+  // Every BD user currently assigned to this course at this location (coursesByBranch) —
+  // the assignment half only of getInquiryEditCandidates's two-part union, deliberately not
+  // its historical-data half: unlike Inquiry, there's no per-person target HISTORY to
+  // preserve for someone no longer assigned, so a target simply isn't editable there.
+  const getTargetEditCandidates = (courseId, branchId) => {
+    const assignedEmails = teamUsers
+      .filter(u => (u.coursesByBranch?.[branchId] || []).includes(courseId))
+      .map(u => u.email);
+    return [...new Set(assignedEmails)]
+      .map(email => ({ email, name: teamUsers.find(u => u.email === email)?.name || email }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  };
+
+  // Personal view (mirrors getCourseStageMap's own isAdminOrManager split above): a regular
+  // person sees ONLY their own target row (targets are per-person now) for THEIR OWN
+  // location, scoped by personalSelectedLocation — which already collapses to their one
+  // location when they have exactly one (the common case), or to whichever of their
+  // locations the personal switcher is currently on when they have 2+. Deliberately does NOT
+  // touch allCourseBranchActive/allCourseBranchRows: that Set is Team-View-only aggregation
   // data, fetched by an effect gated on `if (!isAdminOrManager) return;` — for a real
   // 'user'-role person that fetch never runs, so allCourseBranchRows stays permanently
   // [] and allCourseBranchActive permanently empty. Reading it here would silently zero
   // out every personal Target regardless of real data (the exact bug this replaces).
-  // Also never falls through to summing "every active location system-wide" — a person
-  // should only ever see their OWN location's number, not other locations they have no
-  // connection to, even if the course happens to also run there.
   //
-  // With a specific TEAM location selected, a target is read/written scoped to that
-  // location (courseId#branchId#intake). With "All Locations", Target is a read-only sum
-  // across every location-tagged row for that course — legacy rows with no branchId are
-  // excluded from that sum, and (reusing the exact same allCourseBranchActive Set the
-  // entry-data aggregation above uses, not a separate implementation) a row only counts
-  // while the CURRENTLY VIEWED intake is before that course+location pair's disabledFrom
-  // (or it has none) — chronology-aware, same rule as the entry-data sum, so this needed
-  // no separate change when allCourseBranchActive itself became intake-aware.
+  // With a specific TEAM location selected, the displayed number is the SUM of every
+  // contributing rep's own target row for that course+location (getCourseTargetAggregate).
+  // With "All Locations", Target is a read-only sum across every location-tagged row for
+  // that course, regardless of person — gated by allCourseBranchActive (the same Set the
+  // entry-data aggregation above uses), so a row only counts while the CURRENTLY VIEWED
+  // intake is before that course+location pair's disabledFrom (or it has none) — chronology-
+  // aware, same rule as the entry-data sum.
   const getCourseTarget = (courseId) => {
     if (!isAdminOrManager) {
-      const t = (targets || []).find(t => t.courseId === courseId && t.branchId === personalSelectedLocation);
+      const t = (targets || []).find(t => t.courseId === courseId && t.branchId === personalSelectedLocation && t.email === appUser.email);
       return t?.target ?? 0;
     }
     if (!teamSelectedLocation) {
       return (targets || [])
-        .filter(t => t.courseId === courseId && t.branchId != null && allCourseBranchActive.has(`${courseId}#${t.branchId}`))
+        .filter(t => t.courseId === courseId && allCourseBranchActive.has(`${courseId}#${t.branchId}`))
         .reduce((sum, t) => sum + (t.target || 0), 0);
     }
-    const key = `${courseId}#${teamSelectedLocation}`;
-    if (localTargets[key] !== undefined) return localTargets[key];
-    const t = (targets || []).find(t => t.courseId === courseId && t.branchId === teamSelectedLocation);
-    return t?.target ?? 0;
+    return getCourseTargetAggregate(courseId, teamSelectedLocation);
   };
 
-  const handleTargetChange = (courseId, value) => {
-    if (!teamSelectedLocation) return;
-    const n = Math.max(0, value);
-    const key = `${courseId}#${teamSelectedLocation}`;
+  // Writes ONE specific person's own target number — never the displayed aggregate — via the
+  // same debounce timer (targetSaveTimer) the old course+location-level write used.
+  // computeNext(currentValue) => nextValue is called with that person's CURRENT target
+  // (getPersonTarget already prefers any pending local override, so rapid successive clicks
+  // before the debounce fires still compute off the latest value, not a stale one).
+  const writeTargetForPerson = (email, courseId, branchId, computeNext) => {
+    const oldPersonValue = getPersonTarget(courseId, branchId, email);
+    const n = Math.max(0, computeNext(oldPersonValue));
+    const key = `${courseId}#${branchId}#${email}`;
     setLocalTargets(prev => ({ ...prev, [key]: n }));
     setSave('saving');
     if (targetSaveTimer.current) clearTimeout(targetSaveTimer.current);
     targetSaveTimer.current = setTimeout(async () => {
       try {
-        await setTarget(courseId, year, month, n, teamSelectedLocation);
+        await setTarget(courseId, branchId, email, year, month, n);
         refreshTargets();
         setSave('saved');
         setTimeout(() => setSave('idle'), 2000);
@@ -747,6 +817,49 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
         setSave('error');
       }
     }, 800);
+  };
+
+  // Resolves WHICH person a Target cell's edit applies to — exact same reveal-then-edit
+  // structure as resolveInquiryEditPerson: an already-active cell or exactly 1 candidate
+  // resolves (and applies) immediately; 2+ candidates opens the picker modal, and the
+  // click/keystroke that triggered it is discarded (reveal only) — picking a person just
+  // switches the cell into "person view" showing their current real target; a SEPARATE
+  // subsequent interaction (now hitting the already-active branch below) actually changes it.
+  const resolveTargetEditPerson = (courseId, courseName, branchId, onResolved) => {
+    const key = `${courseId}#${branchId}`;
+    if (activeTargetEdit?.key === key) {
+      onResolved(activeTargetEdit.email);
+      return;
+    }
+    const candidates = getTargetEditCandidates(courseId, branchId);
+    if (candidates.length === 0) {
+      return; // nothing to edit — the UI disables this case
+    }
+    if (candidates.length === 1) {
+      setActiveTargetEdit({ key, email: candidates[0].email });
+      onResolved(candidates[0].email);
+      return;
+    }
+    setTargetPersonModal({
+      courseName,
+      branchId,
+      candidates,
+      resolve: (email) => {
+        setActiveTargetEdit({ key, email });
+      },
+    });
+  };
+
+  const applyTargetStep = (courseId, courseName, branchId, delta) => {
+    resolveTargetEditPerson(courseId, courseName, branchId, (email) => {
+      writeTargetForPerson(email, courseId, branchId, current => current + delta);
+    });
+  };
+
+  const applyTargetTyped = (courseId, courseName, branchId, typedValue) => {
+    resolveTargetEditPerson(courseId, courseName, branchId, (email) => {
+      writeTargetForPerson(email, courseId, branchId, () => typedValue);
+    });
   };
 
   const pillarTotal = (pillar, stage) =>
@@ -1197,42 +1310,90 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
 
                         if (stage.name === 'Target') {
                           const targetEditable = editMode && appUser?.role === 'admin' && !!teamSelectedLocation && !isDisabledForViewedIntake;
-                          return (
-                            <td key={stage.name}>
-                              {targetEditable ? (
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                  <button
-                                    onClick={() => handleTargetChange(course.id, getCourseTarget(course.id) - 1)}
-                                    style={{ width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '4px 0 0 4px', cursor: 'pointer', fontSize: 14, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', opacity: getCourseTarget(course.id) === 0 ? 0.4 : 1, pointerEvents: getCourseTarget(course.id) === 0 ? 'none' : 'auto' }}
-                                    onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
-                                    onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
-                                  >−</button>
-                                  <input
-                                    className="entry-input"
-                                    type="number"
-                                    min="0"
-                                    value={getCourseTarget(course.id) || ''}
-                                    placeholder="0"
-                                    onChange={e => handleTargetChange(course.id, parseInt(e.target.value) || 0)}
-                                    style={{ width: 44, borderRadius: 0, borderLeft: 'none', borderRight: 'none', textAlign: 'center' }}
-                                  />
-                                  <button
-                                    onClick={() => handleTargetChange(course.id, getCourseTarget(course.id) + 1)}
-                                    style={{ width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '0 4px 4px 0', cursor: 'pointer', fontSize: 14, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none' }}
-                                    onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
-                                    onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
-                                  >+</button>
-                                </div>
-                              ) : (
-                                <div style={{ textAlign: 'center' }}>
+                          const aggregateTarget = getCourseTarget(course.id);
+                          // Per-person breakdown tooltip only makes sense for Team View's
+                          // per-location aggregate (isAdminOrManager, a specific location
+                          // picked) — a personal view already shows exactly one person's own
+                          // number, and "All Locations" would mix multiple locations' people
+                          // into one list, so neither gets a breakdown here.
+                          const targetBreakdownTitle = (isAdminOrManager && teamSelectedLocation)
+                            ? getTargetBreakdownTitle(course.id, teamSelectedLocation)
+                            : undefined;
+
+                          if (!targetEditable) {
+                            return (
+                              <td key={stage.name}>
+                                <div style={{ textAlign: 'center' }} title={targetBreakdownTitle}>
                                   <div style={{ fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 13, color: '#166534' }}>
-                                    {getCourseTarget(course.id) || '-'}
+                                    {aggregateTarget || '-'}
                                   </div>
                                   {editMode && appUser?.role === 'admin' && !teamSelectedLocation && (
                                     <div style={{ fontSize: 9, color: 'var(--text3)', marginTop: 2 }}>
                                       Select a location to edit
                                     </div>
                                   )}
+                                </div>
+                              </td>
+                            );
+                          }
+
+                          // Same person-aware pattern as Team View's Inquiry edit above:
+                          // candidates = who's currently assigned to this course at this
+                          // location; 0 → not interactive, 1 → edits directly, 2+ → picker
+                          // modal (reveal-then-edit). targetCellKey mirrors inquiryCellKey's
+                          // shape, keyed by courseId (Target rows are courseId-keyed, unlike
+                          // Inquiry's courseName-keyed dxb-funnel payload).
+                          const targetCellKey = `${course.id}#${teamSelectedLocation}`;
+                          const targetCandidates = getTargetEditCandidates(course.id, teamSelectedLocation);
+                          const targetNoCandidates = targetCandidates.length === 0;
+                          const targetActiveEmail = activeTargetEdit?.key === targetCellKey ? activeTargetEdit.email : null;
+                          const targetCellVal = targetActiveEmail
+                            ? getPersonTarget(course.id, teamSelectedLocation, targetActiveEmail)
+                            : aggregateTarget;
+                          const handleTargetGroupBlur = (e) => {
+                            if (!e.currentTarget.contains(e.relatedTarget)) {
+                              setActiveTargetEdit(prev => (prev?.key === targetCellKey ? null : prev));
+                            }
+                          };
+                          return (
+                            <td key={stage.name}>
+                              <div
+                                style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                onBlur={handleTargetGroupBlur}
+                                title={!targetActiveEmail ? targetBreakdownTitle : undefined}
+                              >
+                                <button
+                                  onClick={() => applyTargetStep(course.id, course.name, teamSelectedLocation, -1)}
+                                  style={{ width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '4px 0 0 4px', cursor: 'pointer', fontSize: 14, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', opacity: (targetCellVal === 0 || targetNoCandidates) ? 0.4 : 1, pointerEvents: (targetCellVal === 0 || targetNoCandidates) ? 'none' : 'auto' }}
+                                  onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
+                                  onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
+                                >−</button>
+                                <input
+                                  className="entry-input"
+                                  type="number"
+                                  min="0"
+                                  value={targetCellVal || ''}
+                                  placeholder="0"
+                                  onChange={e => applyTargetTyped(course.id, course.name, teamSelectedLocation, parseInt(e.target.value) || 0)}
+                                  readOnly={targetNoCandidates}
+                                  disabled={targetNoCandidates}
+                                  style={{ width: 44, borderRadius: 0, borderLeft: 'none', borderRight: 'none', textAlign: 'center', cursor: targetNoCandidates ? 'default' : undefined, background: targetNoCandidates ? 'var(--surface2)' : undefined }}
+                                />
+                                <button
+                                  onClick={() => applyTargetStep(course.id, course.name, teamSelectedLocation, 1)}
+                                  style={{ width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '0 4px 4px 0', cursor: 'pointer', fontSize: 14, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', opacity: targetNoCandidates ? 0.5 : 1, pointerEvents: targetNoCandidates ? 'none' : 'auto' }}
+                                  onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
+                                  onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
+                                >+</button>
+                              </div>
+                              {targetNoCandidates && (
+                                <div style={{ fontSize: 9, color: 'var(--text3)', marginTop: 2, textAlign: 'center' }}>
+                                  No one assigned here
+                                </div>
+                              )}
+                              {targetActiveEmail && (
+                                <div style={{ fontSize: 9, color: 'var(--accent)', marginTop: 2, textAlign: 'center' }}>
+                                  Editing {teamUsers.find(u => u.email === targetActiveEmail)?.name || targetActiveEmail}
                                 </div>
                               )}
                             </td>
@@ -1675,6 +1836,37 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                 <button
                   key={c.email}
                   onClick={() => { inquiryPersonModal.resolve(c.email); setInquiryPersonModal(null); }}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,
+                    border: 'none', cursor: 'pointer', fontSize: 13, fontFamily: 'var(--font)',
+                    background: 'transparent', color: 'var(--text)',
+                  }}
+                  onMouseEnter={e => { e.currentTarget.style.background = 'var(--accent-lt)'; }}
+                  onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
+                >
+                  {c.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {targetPersonModal && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setTargetPersonModal(null)}>
+          <div className="modal" style={{ maxWidth: 340 }}>
+            <div className="modal-header">
+              <span className="modal-title">Who does this target apply to?</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setTargetPersonModal(null)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ fontSize: 12, color: 'var(--text2)', marginBottom: 4 }}>
+                {targetPersonModal.courseName} - multiple people are assigned to this course at this location
+              </div>
+              {targetPersonModal.candidates.map(c => (
+                <button
+                  key={c.email}
+                  onClick={() => { targetPersonModal.resolve(c.email); setTargetPersonModal(null); }}
                   style={{
                     display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                     width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,

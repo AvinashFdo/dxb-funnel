@@ -1,5 +1,6 @@
 import { useMsal } from '@azure/msal-react';
 import { useIsMobile } from '../hooks/useIsMobile';
+import { CURRENT_PAGE_STORAGE_KEY } from '../constants';
 
 const AVATAR_PALETTE = ['#0C4A6E','#2E6FA3','#C2622D','#3A7D5B','#7C3AED','#BE185D'];
 
@@ -21,6 +22,9 @@ export default function TopBar({ currentPage, onNavigate, appUser }) {
   const isMobile = useIsMobile();
 
   const handleSignOut = () => {
+    // So a different person signing in on the same browser doesn't inherit this person's
+    // last page (App.jsx restores this from sessionStorage on refresh — see its comments).
+    sessionStorage.removeItem(CURRENT_PAGE_STORAGE_KEY);
     instance.clearCache();
     window.location.href = window.location.origin;
   };

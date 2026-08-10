@@ -112,6 +112,12 @@ export const ADMIN_EMAILS = [
   'avinash@nexteducationgroup.com',
 ];
 
+// sessionStorage key App.jsx uses to persist currentPage across a refresh (not a new login
+// session — sessionStorage clears on tab/browser close, and App.jsx's sign-out handler
+// clears it explicitly too, so a different person signing in on the same browser never
+// inherits it). Shared with TopBar.jsx's sign-out handler.
+export const CURRENT_PAGE_STORAGE_KEY = 'dxb-current-page';
+
 export const ROLES = {
   admin:   'admin',
   manager: 'manager',

@@ -613,6 +613,9 @@ async function deleteCourseBranch(pk) {
 
 // ── Targets handlers ──────────────────────────────────────────────────────────
 
+// pk is always the 4-segment form now: courseId#branchId#email#year-month — a target is
+// per course+location+person+intake. No legacy 2/3-segment format is supported; the table
+// is cleared manually before this ships, so there's no old data to parse around.
 async function getTargets(intake, branchId) {
   if (!intake) return err(400, 'intake query parameter required');
   const res = await ddb.send(new ScanCommand({
@@ -622,25 +625,22 @@ async function getTargets(intake, branchId) {
     ExpressionAttributeValues: { ':intake': intake },
   }));
   let items = (res.Items || []).map(item => {
-    const parts         = item.pk.split('#');
-    const parsedBranchId = parts.length === 3 ? parts[1] : null;
-    return { ...item, branchId: parsedBranchId };
+    const [courseId, itemBranchId, email] = item.pk.split('#');
+    return { ...item, courseId, branchId: itemBranchId, email };
   });
   if (branchId) items = items.filter(i => i.branchId === branchId);
   return ok(items);
 }
 
 async function setTarget(pk, body) {
-  const parts    = pk.split('#');
-  const courseId = parts[0];
-  const branchId = parts.length === 3 ? parts[1] : null;
-  const intake   = parts[parts.length - 1];
+  const [courseId, branchId, email, intake] = pk.split('#');
   await ddb.send(new PutCommand({
     TableName: TARGETS_TABLE,
     Item: {
       pk,
       courseId,
       branchId,
+      email,
       intake,
       target:    body.target || 0,
       updatedAt: new Date().toISOString(),

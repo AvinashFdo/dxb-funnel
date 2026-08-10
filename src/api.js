@@ -114,12 +114,17 @@ export const setCourseBranch = ({ courseId, branchId, active, disabledFrom = nul
 
 // ── Targets ──────────────────────────────────────────────────────────────────
 
+// Returns the flat, unaggregated array of { courseId, branchId, email, target } rows for the
+// intake — targets are now per course+location+person, so callers aggregate/look up as needed.
 export const getTargets = (year, month) =>
   api.get(`/targets?intake=${year}-${month}`).then(r => r.data);
 
-// branchId omitted → legacy 2-segment pk (courseId#year-month); provided → 3-segment (courseId#branchId#year-month)
-export const setTarget = (courseId, year, month, target, branchId = null) =>
-  api.put(`/targets/${encodeURIComponent(branchId ? `${courseId}#${branchId}#${year}-${month}` : `${courseId}#${year}-${month}`)}`, { target }).then(r => r.data);
+// pk is always the 4-segment courseId#branchId#email#year-month form now — targets are
+// per course+location+person+intake, no legacy 2/3-segment form. encodeURIComponent is
+// required here (unlike the old form) since the pk itself now always contains an email,
+// which needs its own '@'/'.' encoded alongside the '#' separators.
+export const setTarget = (courseId, branchId, email, year, month, target) =>
+  api.put(`/targets/${encodeURIComponent(`${courseId}#${branchId}#${email}#${year}-${month}`)}`, { target }).then(r => r.data);
 
 // ── Settings ─────────────────────────────────────────────────────────────────
 

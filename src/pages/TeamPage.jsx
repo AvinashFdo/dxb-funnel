@@ -68,16 +68,33 @@ function emptyAgg() {
   return d;
 }
 
-// With a specific location selected, look up the target row scoped to that location.
-// With "All Locations" (null), sum every location-tagged row for the course — legacy
-// rows with no branchId are excluded, consistent with EntryPage.jsx's getCourseTarget.
+// Targets are now per course+branchId+email+intake (one row per BD rep), not one row per
+// course+location — so the team-wide aggregate for a course+location is the SUM of every
+// contributing rep's own row there, not a single lookup. With a specific location selected,
+// sums every row at that location; with "All Locations" (null), sums every row for the
+// course across every location (this page has no disabledFrom-chronology gating on that sum
+// yet — see the Known outstanding work note in CLAUDE.md for the pre-existing narrow gap).
 function getCourseTargetValue(targets, courseId, teamSelectedLocation) {
   if (!teamSelectedLocation) {
     return (targets || [])
-      .filter(t => t.courseId === courseId && t.branchId != null)
+      .filter(t => t.courseId === courseId)
       .reduce((sum, t) => sum + (t.target || 0), 0);
   }
-  const t = (targets || []).find(t => t.courseId === courseId && t.branchId === teamSelectedLocation);
+  return (targets || [])
+    .filter(t => t.courseId === courseId && t.branchId === teamSelectedLocation)
+    .reduce((sum, t) => sum + (t.target || 0), 0);
+}
+
+// One specific person's own target for a course — used wherever the view is scoped to a
+// single member (teamSelectedEmail set, or a per-member breakdown row), where the displayed
+// number must be THAT person's own assigned target, never the whole team's sum.
+function getCourseTargetForEmail(targets, courseId, teamSelectedLocation, email) {
+  if (!teamSelectedLocation) {
+    return (targets || [])
+      .filter(t => t.courseId === courseId && t.email === email)
+      .reduce((sum, t) => sum + (t.target || 0), 0);
+  }
+  const t = (targets || []).find(t => t.courseId === courseId && t.branchId === teamSelectedLocation && t.email === email);
   return t?.target ?? 0;
 }
 
@@ -137,6 +154,10 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
   const [users, setUsers]             = useState([]);
   const [programExpanded, setProgramExpanded] = useState(false);
   const [locationCourseIds, setLocationCourseIds] = useState(null);
+  // Modal-based location switcher, same pattern as EntryPage.jsx's Team Entry switcher —
+  // this REPLACES the plain Locations <select> that used to sit as a peer alongside
+  // Member/Pillar/Program below.
+  const [locationModalOpen, setLocationModalOpen] = useState(false);
   const teamDataRequestId = useRef(0);
   const locationRequestId = useRef(0);
 
@@ -145,6 +166,15 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
       .then(res => setUsers(res || []))
       .catch(() => setUsers([]));
   }, []);
+
+  // Same reasoning as EntryPage.jsx's own location modal: it has no input field of its own
+  // to hang an Escape onKeyDown off of, so it gets its own document-level listener.
+  useEffect(() => {
+    if (!locationModalOpen) return;
+    const handler = e => { if (e.key === 'Escape') setLocationModalOpen(false); };
+    document.addEventListener('keydown', handler);
+    return () => document.removeEventListener('keydown', handler);
+  }, [locationModalOpen]);
 
   useEffect(() => {
     const requestId = ++teamDataRequestId.current;
@@ -232,7 +262,13 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
     return result;
   })();
 
-  const getCourseTarget = (courseId) => getCourseTargetValue(targets, courseId, teamSelectedLocation);
+  // No member selected → team-wide sum across every contributing rep at this location (or
+  // all locations). A specific member selected → that person's own target only, matching
+  // filteredAgg's own scoping just above (which already narrows every stage number down to
+  // that one member's payload) — the funnel/pillar/course views stay internally consistent.
+  const getCourseTarget = (courseId) => teamSelectedEmail
+    ? getCourseTargetForEmail(targets, courseId, teamSelectedLocation, teamSelectedEmail)
+    : getCourseTargetValue(targets, courseId, teamSelectedLocation);
 
   const funnelStages = visibleStages.filter(s => !EXCLUDED_FROM_FUNNEL.includes(s.name));
   const nonEnrolledStages = funnelStages.filter(s => s.name !== 'Enrolled');
@@ -255,10 +291,13 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
   const achColor = (pct) =>
     pct >= 100 ? 'var(--green)' : pct >= 70 ? 'var(--amber)' : 'var(--red)';
 
-  // Individual member rows (default summary view)
-  const members = Object.entries(teamEntries)
-    .filter(([email]) => activeUserEmails.has(email))
-    .map(([email, entry]) => {
+  // Individual member rows (default summary view). Built from activeUserEmails (the full
+  // active roster for this location), NOT from Object.entries(teamEntries) — teamEntries
+  // only has a key for someone who has an actual dxb-funnel DATA entry this intake; a rep
+  // with ONLY a target set (funnel-targets is a separate table, never written by entering
+  // stage data) would otherwise never appear as a row at all, regardless of any filter.
+  const members = [...activeUserEmails].map(email => {
+    const entry      = teamEntries[email];
     const p          = entry?.payload || {};
     const userRecord = users.find(u => u.email === email);
     const name       = userRecord?.name || entry?.name || email;
@@ -267,13 +306,20 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
     const inq = filteredCourses.reduce((a, c) => a + (getCourseStageMap(p, c.name, teamSelectedLocation)['Inquiry'] || 0), 0);
     const memberTarget = (() => {
       const relevantCourses = filteredCourses.filter(c => {
+        const hasTarget = getCourseTargetForEmail(targets, c.id, teamSelectedLocation, email) > 0;
         if (userRecord?.role === 'admin') {
           const courseData = getCourseStageMap(p, c.name, teamSelectedLocation);
-          return Object.values(courseData).some(v => v > 0);
+          const hasData = Object.values(courseData).some(v => v > 0);
+          return hasData || hasTarget;
         }
-        return courseIds.includes(c.id);
+        // A real target must count even for a course this person is no longer currently
+        // assigned to (e.g. reassigned since the target was set) — same "assignment OR real
+        // data/value" principle as getInquiryEditCandidates, just applied to targets here.
+        return courseIds.includes(c.id) || hasTarget;
       });
-      return relevantCourses.reduce((a, c) => a + getCourseTarget(c.id), 0);
+      // This row is already scoped to ONE member — their own target, never
+      // getCourseTarget's team-wide sum (which would show the same total on every row).
+      return relevantCourses.reduce((a, c) => a + getCourseTargetForEmail(targets, c.id, teamSelectedLocation, email), 0);
     })();
     return { email, name, enr, inq, memberTarget };
   });
@@ -301,6 +347,21 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
   const selectedLocationName = teamSelectedLocation
     ? (branches || []).find(b => b.id === teamSelectedLocation)?.name
     : null;
+
+  // Changing location resets Member/Pillar/Program back to "All" — same pattern
+  // onTeamMemberFilter already uses when a higher-level filter changes. IMPORTANT:
+  // onTeamMemberFilter(null) is App.jsx's own inline wrapper, which itself resets
+  // teamSelectedLocation to null as a side effect (its own "clear course/pillar/location
+  // together" behavior when a member is picked/cleared) — so onTeamLocationFilter must be
+  // called LAST here, or that wrapper's internal reset silently overwrites the location we
+  // just set back to null within the same synchronous click handler.
+  const handleLocationChange = (locationId) => {
+    onTeamMemberFilter(null);
+    onTeamPillarFilter(null);
+    onTeamCourseFilter(null);
+    onTeamLocationFilter(locationId);
+    setLocationModalOpen(false);
+  };
 
   let summaryTitle = 'Member Summary';
   if (teamSelectedEmail && teamSelectedCourseId) {
@@ -345,12 +406,38 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
   return (
     <>
       <div className="page-header">
-        <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'flex-start' : 'center', justifyContent: 'space-between', gap: isMobile ? 10 : 0 }}>
+        <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: isMobile ? 10 : 0 }}>
           <div>
             <div className="page-title">Team View</div>
             <div className="page-subtitle">{subtitle}</div>
           </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {/* Location switcher (top) + Member/Pillar/Program filters (below, same
+              right-alignment) grouped into one column, so the switcher visually anchors the
+              filter row beneath it rather than the filters spanning their own full-width row. */}
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: isMobile ? 'flex-start' : 'flex-end', gap: 10 }}>
+            {/* Location switcher: modal-based, same pattern as EntryPage.jsx's Team Entry
+                switcher — deliberately sits separate from the Member/Pillar/Program row
+                below, rather than as a peer dropdown among them. Picking a location resets
+                those three back to "All" (handleLocationChange), same as onTeamMemberFilter
+                already does for course+pillar when a member is picked. */}
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={() => setLocationModalOpen(true)}
+              style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
+                <circle cx="12" cy="10" r="3"/>
+              </svg>
+              {selectedLocationName || 'All Locations'}
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="17 1 21 5 17 9"/>
+                <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+                <polyline points="7 23 3 19 7 15"/>
+                <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+              </svg>
+            </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: isMobile ? 'flex-start' : 'flex-end' }}>
             <select
               value={teamSelectedEmail || ''}
               onChange={e => onTeamMemberFilter(e.target.value || null)}
@@ -369,33 +456,20 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
             >
               <option value="">All Members</option>
               {Object.entries(teamEntries)
-                .filter(([email]) => users.some(u => u.email === email))
+                .filter(([email]) => {
+                  const userRecord = users.find(u => u.email === email);
+                  if (!userRecord) return false;
+                  // Once a specific location is picked, the option list itself scopes to
+                  // members actually assigned there — "All Locations" keeps today's
+                  // unscoped default (every user with an entry, regardless of location).
+                  if (teamSelectedLocation) return userRecord.branchIds?.includes(teamSelectedLocation);
+                  return true;
+                })
                 .map(([email, entry]) => {
                   const userRecord = users.find(u => u.email === email);
                   const name = userRecord?.name || entry?.name || email;
                   return <option key={email} value={email}>{name}</option>;
                 })}
-            </select>
-            <select
-              value={teamSelectedLocation || ''}
-              onChange={e => onTeamLocationFilter(e.target.value || null)}
-              style={{
-                padding: '5px 10px',
-                border: '1px solid var(--border2)',
-                borderRadius: 8,
-                fontSize: 12,
-                fontFamily: 'var(--font)',
-                color: 'var(--text)',
-                background: 'var(--surface)',
-                cursor: 'pointer',
-                outline: 'none',
-                minWidth: 140,
-              }}
-            >
-              <option value="">All Locations</option>
-              {activeBranches.map(b => (
-                <option key={b.id} value={b.id}>{b.name}</option>
-              ))}
             </select>
             <select
               value={teamSelectedPillar || ''}
@@ -417,7 +491,13 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
               }}
             >
               <option value="">All Pillars</option>
-              {PILLAR_LIST.map(p => (
+              {PILLAR_LIST.filter(p => {
+                // Same source of truth as the Program dropdown just below (locationCourseIds,
+                // from GET /course-branches — active rows for the selected location): a
+                // pillar only appears if it has at least one course actually offered there.
+                if (!teamSelectedLocation || locationCourseIds === null) return true;
+                return (courses || []).some(c => c.pillar === p && c.active !== false && locationCourseIds.has(c.id));
+              }).map(p => (
                 <option key={p} value={p}>{p}</option>
               ))}
             </select>
@@ -478,6 +558,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                 Clear filters
               </button>
             )}
+            </div>
           </div>
         </div>
       </div>
@@ -769,7 +850,13 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                   const memberCourses = filteredCourses.filter(c => {
                     if (teamSelectedCourseId) return true;
                     const d = getCourseStageMap(memberPayload, c.name, teamSelectedLocation);
-                    return Object.values(d).some(v => v > 0);
+                    const hasData = Object.values(d).some(v => v > 0);
+                    // A course this member has a real target for but hasn't entered any
+                    // stage data for yet must still show a row (with 0s for every stage and
+                    // their real target) — entering data and having a target are two
+                    // separate, independent actions, not a prerequisite for each other.
+                    const hasTarget = getCourseTargetForEmail(targets, c.id, teamSelectedLocation, teamSelectedEmail) > 0;
+                    return hasData || hasTarget;
                   });
                   return memberCourses.length === 0 ? (
                     <div style={{ padding: '24px 16px', color: 'var(--text3)', fontSize: 13, textAlign: 'center' }}>
@@ -832,15 +919,22 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                   // Per-member breakdown for selected course
                   const selectedCourse = (courses || []).find(c => c.id === teamSelectedCourseId);
                   const courseTarget = getCourseTarget(teamSelectedCourseId);
-                  const courseMembers = Object.entries(teamEntries)
-                    .filter(([email]) => activeUserEmails.has(email))
-                    .map(([email, entry]) => {
-                      const userRecord = users.find(u => u.email === email);
-                      const memberName = userRecord?.name || entry?.name || email;
-                      const courseData = getCourseStageMap(entry?.payload, selectedCourse?.name, teamSelectedLocation);
-                      return { email, name: memberName, courseData };
-                    })
-                    .filter(m => Object.values(m.courseData).some(v => v > 0));
+                  // Built from activeUserEmails, not Object.entries(teamEntries) — same reason
+                  // as the members array above: a rep with only a target (no entered data at
+                  // all this intake) has no teamEntries key and would otherwise be silently
+                  // dropped before the has-data-or-target filter below ever runs.
+                  const courseMembers = [...activeUserEmails].map(email => {
+                    const entry = teamEntries[email];
+                    const userRecord = users.find(u => u.email === email);
+                    const memberName = userRecord?.name || entry?.name || email;
+                    const courseData = getCourseStageMap(entry?.payload, selectedCourse?.name, teamSelectedLocation);
+                    return { email, name: memberName, courseData };
+                  })
+                    .filter(m => {
+                      const hasData = Object.values(m.courseData).some(v => v > 0);
+                      const hasTarget = getCourseTargetForEmail(targets, teamSelectedCourseId, teamSelectedLocation, m.email) > 0;
+                      return hasData || hasTarget;
+                    });
 
                   return (
                     <>
@@ -1067,6 +1161,62 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
         </div>
 
       </div>
+      {locationModalOpen && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setLocationModalOpen(false)}>
+          <div className="modal" style={{ maxWidth: 340 }}>
+            <div className="modal-header">
+              <span className="modal-title">Select Location</span>
+              <button className="btn btn-icon btn-secondary" onClick={() => setLocationModalOpen(false)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <button
+                onClick={() => handleLocationChange(null)}
+                style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,
+                  border: 'none', cursor: 'pointer', fontSize: 13, fontFamily: 'var(--font)',
+                  background: !teamSelectedLocation ? 'var(--accent-lt)' : 'transparent',
+                  color: !teamSelectedLocation ? 'var(--accent)' : 'var(--text)',
+                  fontWeight: !teamSelectedLocation ? 700 : 400,
+                }}
+              >
+                All Locations
+                {!teamSelectedLocation && (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="20 6 9 17 4 12"/>
+                  </svg>
+                )}
+              </button>
+              {activeBranches.map(b => (
+                <button
+                  key={b.id}
+                  onClick={() => handleLocationChange(b.id)}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,
+                    border: 'none', cursor: 'pointer', fontSize: 13, fontFamily: 'var(--font)',
+                    background: teamSelectedLocation === b.id ? 'var(--accent-lt)' : 'transparent',
+                    color: teamSelectedLocation === b.id ? 'var(--accent)' : 'var(--text)',
+                    fontWeight: teamSelectedLocation === b.id ? 700 : 400,
+                  }}
+                >
+                  {b.name}
+                  {teamSelectedLocation === b.id && (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="20 6 9 17 4 12"/>
+                    </svg>
+                  )}
+                </button>
+              ))}
+              {activeBranches.length === 0 && (
+                <div style={{ fontSize: 12, color: 'var(--text3)', padding: '8px 12px' }}>
+                  No locations yet - add one in Manage Locations.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -1083,7 +1233,7 @@ function exportTeamCSV(teamEntries, filteredCourses, visibleStages,
     const memberName = userRecord?.name || teamSelectedEmail;
     const headers = ['Program', 'Pillar', ...stageNames, 'Target'];
     const rows = filteredCourses.map(c => {
-      const target = getCourseTargetValue(targets, c.id, teamSelectedLocation);
+      const target = getCourseTargetForEmail(targets, c.id, teamSelectedLocation, teamSelectedEmail);
       const stageMap = getCourseStageMap(payload, c.name, teamSelectedLocation);
       return [c.name, c.pillar,
         ...stageNames.map(s => stageMap[s] || 0),
@@ -1110,7 +1260,7 @@ function exportTeamCSV(teamEntries, filteredCourses, visibleStages,
       const userRecord = users.find(u => u.email === email);
       const memberName = userRecord?.name || email;
       filteredCourses.forEach(c => {
-        const target = getCourseTargetValue(targets, c.id, teamSelectedLocation);
+        const target = getCourseTargetForEmail(targets, c.id, teamSelectedLocation, email);
         const stageMap = getCourseStageMap(payload, c.name, teamSelectedLocation);
         rows.push([memberName, c.name, c.pillar,
           ...stageNames.map(s => stageMap[s] || 0),

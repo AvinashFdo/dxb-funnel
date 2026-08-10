@@ -482,19 +482,26 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
   const stagesTotalByNames = (names) =>
     names.reduce((a, n) => a + stageTotal(n), 0);
 
+  // Targets are now per course+branchId+email+intake — each BD rep has their own. This
+  // personal view shows ONLY the viewing person's own targets at their own location, never
+  // the whole location's aggregate (that's Team Entry/Team Dashboard's job) — so every
+  // consumer below (totalTarget, PillarPanel, CourseSummary, exportCSV) reads from this
+  // pre-filtered array instead of the raw targets prop.
+  const myTargets = (targets || []).filter(t => t.branchId === personalSelectedLocation && t.email === appUser?.email);
+
   const totalTarget = accessibleCourses.reduce((a, c) => {
-    const t = (targets || []).find(t => t.courseId === c.id);
+    const t = (myTargets || []).find(t => t.courseId === c.id);
     return a + (t?.target || 0);
   }, 0);
 
   useEffect(() => {
     const handler = () => {
-      exportCSV(getCourseStageMap, accessibleCourses, visibleStages, targets,
+      exportCSV(getCourseStageMap, accessibleCourses, visibleStages, myTargets,
         appUser, month, year, selectedCourseId, courses);
     };
     window.addEventListener('dxb-export-dashboard', handler);
     return () => window.removeEventListener('dxb-export-dashboard', handler);
-  }, [data, personalSelectedLocation, accessibleCourses, visibleStages, targets,
+  }, [data, personalSelectedLocation, accessibleCourses, visibleStages, myTargets,
     appUser, month, year, selectedCourseId, courses]);
 
   if (loading) {
@@ -646,11 +653,11 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
         {/* Charts */}
         <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 16 }}>
           <FunnelChart getStageMap={getCourseStageMap} stages={visibleStages} accessibleCourses={accessibleCourses} totalTarget={totalTarget} isMobile={isMobile} />
-          <PillarPanel getStageMap={getCourseStageMap} accessibleCourses={accessibleCourses} targets={targets} />
+          <PillarPanel getStageMap={getCourseStageMap} accessibleCourses={accessibleCourses} targets={myTargets} />
         </div>
 
         {/* Course Summary */}
-        <CourseSummary getStageMap={getCourseStageMap} accessibleCourses={accessibleCourses} targets={targets} />
+        <CourseSummary getStageMap={getCourseStageMap} accessibleCourses={accessibleCourses} targets={myTargets} />
 
       </div>
       {personalLocationModalOpen && (

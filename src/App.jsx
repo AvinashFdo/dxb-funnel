@@ -3,7 +3,7 @@ import { useMsal, useIsAuthenticated, MsalProvider } from '@azure/msal-react';
 import { InteractionStatus, PublicClientApplication } from '@azure/msal-browser';
 import { msalConfig } from './auth/authConfig';
 import { getUsers, getStages, getCourses, getTargets, getSetting, getBranches } from './api';
-import { STAGES as DEFAULT_STAGES, ADMIN_EMAILS } from './constants';
+import { STAGES as DEFAULT_STAGES, ADMIN_EMAILS, CURRENT_PAGE_STORAGE_KEY } from './constants';
 import { useIsMobile } from './hooks/useIsMobile';
 
 import LoginPage   from './components/LoginPage';
@@ -17,6 +17,24 @@ import AdminPage   from './pages/AdminPage';
 
 // ── MSAL instance (created once outside React) ───────────────────────────────
 const msalInstance = new PublicClientApplication(msalConfig);
+
+// Whether the given page is reachable by this user under the given viewMode — mirrors
+// SubBar.jsx's own tab-visibility rules (see CLAUDE.md's Navigation section): 'dashboard' is
+// only ever reachable at the EFFECTIVE 'user' role (a real user, or admin/manager currently
+// in My User View); 'team'/'progression' only at the effective admin/manager role. 'entry'
+// and 'admin' have no role restriction here — 'admin' already degrades gracefully to
+// EntryPage content for a real 'user' role in the routing switch below, so it needs no
+// special-casing. Used only to validate a page restored from sessionStorage on refresh —
+// never to gate live navigation, which SubBar.jsx's tab visibility already handles.
+function isPageAccessible(page, user, viewMode) {
+  if (!user) return false;
+  const effectiveRole = viewMode === 'user' && (user.role === 'admin' || user.role === 'manager')
+    ? 'user'
+    : user.role;
+  if (page === 'dashboard') return effectiveRole === 'user';
+  if (page === 'team' || page === 'progression') return effectiveRole === 'admin' || effectiveRole === 'manager';
+  return true;
+}
 
 export default function AppWrapper() {
   return (
@@ -35,6 +53,9 @@ function App() {
   const [userLoading,  setUserLoading]  = useState(false);
   const [accessDenied, setAccessDenied] = useState(false);
   const [currentPage,  setCurrentPage]  = useState('entry');
+  // True once the sessionStorage restore effect below has run at least once — guards the
+  // persist-on-change effect so it never writes before that restore has had a chance to read.
+  const [hasRestoredPage, setHasRestoredPage] = useState(false);
   const [stages,       setStages]       = useState([]);
   const [courses,      setCourses]      = useState([]);
   const [targets,      setTargets]      = useState([]);
@@ -76,11 +97,40 @@ function App() {
   const [month, setMonth] = useState('Jun');
   const [year, setYear] = useState(new Date().getFullYear());
 
-  // ── Push initial history entry when appUser is first loaded ──────────────
+  // ── Restore last page from sessionStorage (refresh persistence) and push the initial
+  // history entry, once appUser is first loaded ────────────────────────────────────────
+  // Gated on appUser exactly like every other post-login effect in this file — this only
+  // ever runs after MSAL's redirect handling has already completed and resolved a signed-in
+  // user, never during it (the loading-state early returns below prevent this component from
+  // even rendering the authenticated app shell before that point). Falls back to 'entry' if
+  // nothing is stored, or if what's stored isn't reachable under the CURRENT effective role.
+  // Deliberately passes the literal 'default' rather than the viewMode state variable: this
+  // effect only ever fires once, exactly when appUser first transitions from null to truthy —
+  // before the user has had any chance to toggle My User View — so viewMode is always
+  // 'default' at this point (its own state isn't persisted across refresh). Passing the
+  // literal instead of the variable avoids a stale-viewMode dependency footgun with no
+  // behavior change, and sidesteps an exhaustive-deps warning that would otherwise fire since
+  // this effect must only ever run on appUser changing, never viewMode changing.
   useEffect(() => {
     if (!appUser) return;
-    window.history.pushState({ page: 'entry' }, '', '/');
+    const stored = sessionStorage.getItem(CURRENT_PAGE_STORAGE_KEY);
+    const restoredPage = stored && isPageAccessible(stored, appUser, 'default') ? stored : 'entry';
+    setCurrentPage(restoredPage);
+    window.history.pushState({ page: restoredPage }, '', '/');
+    setHasRestoredPage(true);
   }, [appUser]);
+
+  // ── Persist currentPage across a refresh ──────────────────────────────────
+  // sessionStorage, not localStorage — cleared automatically when the tab/browser session
+  // ends, and explicitly on sign-out (TopBar.jsx) so a different person signing in on the
+  // same browser never inherits it. Gated on hasRestoredPage so this never fires before the
+  // restore effect above has run at least once — otherwise this would write the initial
+  // 'entry' default to sessionStorage on first mount and clobber whatever was stored from the
+  // PREVIOUS session before the restore effect ever got a chance to read it.
+  useEffect(() => {
+    if (!hasRestoredPage) return;
+    sessionStorage.setItem(CURRENT_PAGE_STORAGE_KEY, currentPage);
+  }, [currentPage, hasRestoredPage]);
 
   // ── Load current intake setting after appUser is known ───────────────────
   useEffect(() => {
