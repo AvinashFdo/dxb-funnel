@@ -31,6 +31,10 @@
     'Finance & Accounting',
     'Supply Chain Management',
   ],
+  // No hardcoded courses yet — admins add real ones via the app (courses are never
+  // hardcoded/seeded from here, see ALL_COURSES below; this array is just this file's
+  // fallback-course-list convention for a pillar with none yet).
+  'Social Science and Professions': [],
 };
 
 export const PILLAR_LIST = Object.keys(PILLARS);
@@ -64,6 +68,12 @@ export const PILLAR_COLORS = {
   'Built Environment': '#16a34a',
   Tech: '#9333ea',
   Business: '#d97706',
+  // Light red (Tailwind red-500) — one step lighter than red-600 (#dc2626), which is already
+  // this app's semantic --red error/negative-value color (index.css); using that exact shade
+  // here would make this pillar visually read as an error state elsewhere in the UI. Same
+  // 6-digit hex format and comparable saturation/vividness to the other four pillar colors
+  // (all Tailwind ~500-600 tier), just a lighter red specifically to stay distinct from --red.
+  'Social Science and Professions': '#ef4444',
 };
 
 export const STAGE_COLORS = [

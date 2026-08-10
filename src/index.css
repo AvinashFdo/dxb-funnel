@@ -219,6 +219,17 @@ html, body, #root {
 
 .entry-table {
   width: 100%;
+  /* Reverted from a previous attempt to switch this to border-collapse:separate (on a theory
+     that collapse breaks multi-axis sticky cells) — verified directly in an isolated test
+     harness (a standalone HTML file replicating this exact table structure/CSS, served and
+     rendered in a real browser, not just reasoned about) that separate mode was actually the
+     opposite of a fix: with separate + border-spacing:0, NONE of the sticky cells stuck at
+     all on horizontal scroll — not the header, not the course column, not the pillar label —
+     they all scrolled away together. Switching back to collapse in that same harness made
+     every one of them stick correctly, including the header's double-axis (top+left)
+     stickiness, with no text-visibility issue. collapse is confirmed correct; do not switch
+     this to separate again without re-verifying in a real rendered browser first.
+     */
   border-collapse: collapse;
   font-size: 12px;
   min-width: 900px;

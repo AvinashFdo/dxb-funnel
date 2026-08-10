@@ -6,6 +6,32 @@ import { useIsMobile } from '../hooks/useIsMobile';
 const CALCULATED_STAGES = ['Forecast', 'Variance'];
 const isCalculatedStage = (stageName) => CALCULATED_STAGES.includes(stageName);
 
+// Deterministic per-person accent color for the Target breakdown hover box below — same
+// palette/hash as TeamPage.jsx's avatarColor, duplicated rather than shared (this codebase's
+// established convention for small per-file helpers, e.g. calcForecast/calcVariance above).
+const AVATAR_PALETTE = ['#0C4A6E', '#2E6FA3', '#C2622D', '#3A7D5B', '#7C3AED', '#BE185D'];
+function avatarColor(name) {
+  let h = 0;
+  for (const c of (name || '')) h = (h * 31 + c.charCodeAt(0)) & 0xffff;
+  return AVATAR_PALETTE[h % AVATAR_PALETTE.length];
+}
+
+// Opaque blend of a pillar's accent color over white, at the SAME ~12.5% ratio the pillar
+// row's translucent band already uses (PILLAR_COLORS[pillar] + '20' — hex alpha 0x20/0xff ≈
+// 0.125). Used for the pillar divider row's STICKY label cell only: that cell must be opaque
+// (a sticky cell with a translucent background lets whatever's now scrolled underneath it
+// show through), but a plain neutral opaque color (e.g. var(--surface2)) reads as a visibly
+// different, mismatched tone butting up against the translucent band beside it. Computing the
+// actual blended color instead lets the sticky cell continue the same band seamlessly.
+function opaquePillarTint(hex) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const ratio = 0.125;
+  const mix = (c) => Math.round(c * ratio + 255 * (1 - ratio));
+  return `rgb(${mix(r)}, ${mix(g)}, ${mix(b)})`;
+}
+
 function calcForecast(courseData) {
   const enrolled    = courseData?.['Enrolled'] || 0;
   const appReceived = courseData?.['Application Received'] || 0;
@@ -106,6 +132,15 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [activeTargetEdit, setActiveTargetEdit] = useState(null);
   // { courseName, branchId, candidates: [{email,name}], resolve(email) } | null.
   const [targetPersonModal, setTargetPersonModal] = useState(null);
+  // Hover-only per-person breakdown box for the aggregate Target cell (Team View, a specific
+  // location) — { courseId, courseName, branchId, top, left } | null. position:fixed,
+  // computed from the hovered cell's real on-screen rect at the moment the mouse enters it
+  // (same escape-hatch reasoning as ProgressionReportPage.jsx's program-picker popover:
+  // .main-content has overflow-y:auto with no bounded height of its own and silently clips a
+  // position:absolute descendant that grows past its shrink-to-fit content box; this table
+  // additionally has its own overflowX:auto wrapper, which would otherwise drag an absolutely
+  // positioned box along with horizontal scroll too).
+  const [targetHoverBox, setTargetHoverBox] = useState(null);
   const [locationCourseIds, setLocationCourseIds]   = useState(null);
   const locationCourseIdsRequestId = useRef(0);
   // Which location the CURRENT locationCourseIds Set was actually fetched for — unlike
@@ -741,15 +776,23 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const getCourseTargetAggregate = (courseId, branchId) =>
     getTargetContributors(courseId, branchId).reduce((sum, c) => sum + c.value, 0);
 
-  // Hover-tooltip text (native title attribute, the same lightweight-hint pattern already
-  // used elsewhere in this file — see the program rename/delete buttons above) breaking the
-  // aggregate down by contributing person. undefined (no title rendered) when nobody has a
-  // non-zero target yet, rather than showing an empty tooltip.
-  const getTargetBreakdownTitle = (courseId, branchId) => {
-    const contributors = getTargetContributors(courseId, branchId).filter(c => c.value > 0);
-    if (contributors.length === 0) return undefined;
-    return contributors.sort((a, b) => b.value - a.value).map(c => `${c.name}: ${c.value}`).join('\n');
-  };
+  // "All Locations" variant of getTargetContributors, for the hover breakdown box only —
+  // groups contributors BY LOCATION rather than returning one flat per-person list, since the
+  // same person can hold separate targets at different locations (a flat list would be
+  // ambiguous about which location each number belongs to). Gated by the same
+  // allCourseBranchActive Set the "All Locations" sum itself uses below (getCourseTarget), so
+  // a location past its course-branch disabledFrom for the CURRENTLY VIEWED intake is
+  // excluded here too, consistent with what's actually being summed. Locations with no real
+  // (non-zero) contributor are dropped rather than shown as an empty heading.
+  const getAllLocationsTargetContributors = (courseId) =>
+    activeBranches
+      .filter(b => allCourseBranchActive.has(`${courseId}#${b.id}`))
+      .map(b => ({
+        branchId: b.id,
+        locationName: b.name,
+        contributors: getTargetContributors(courseId, b.id).filter(c => c.value > 0),
+      }))
+      .filter(group => group.contributors.length > 0);
 
   // Every BD user currently assigned to this course at this location (coursesByBranch) —
   // the assignment half only of getInquiryEditCandidates's two-part union, deliberately not
@@ -861,6 +904,15 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
       writeTargetForPerson(email, courseId, branchId, () => typedValue);
     });
   };
+
+  // rect comes from the hovered cell's own wrapper div, read fresh at hover time — mirrors
+  // ProgressionReportPage.jsx's toggleCourseDropdown, just triggered by mouseEnter instead of
+  // a click.
+  const showTargetHoverBox = (e, courseId, courseName, branchId) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setTargetHoverBox({ courseId, courseName, branchId, top: rect.bottom + 4, left: rect.left });
+  };
+  const hideTargetHoverBox = () => setTargetHoverBox(null);
 
   const pillarTotal = (pillar, stage) =>
     (coursesByPillar[pillar] || []).filter(c => c.active !== false).reduce((a, c) => a + (getCourseStageMap(c.name)[stage] || 0), 0);
@@ -1063,8 +1115,24 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
           <table className="entry-table">
             <thead>
               <tr>
+                {/* .entry-table th (index.css) already sets position:sticky + top:0 (vertical
+                    stickiness, so the header row stays put on vertical scroll) and z-index:3 —
+                    left:0 here just adds horizontal stickiness on top of that, same as the
+                    course/pillar/Total/Grand Total first-column cells below.
+                    zIndex:4 here (overriding the class's z-index:3) is required and was
+                    verified directly (DOM hit-testing with elementFromPoint across the cell's
+                    full width, before/after) — every OTHER th in this row also gets
+                    position:sticky + z-index:3 from the same class rule, so without an
+                    explicit higher value here, Program and the stage th cells are tied on
+                    z-index. CSS resolves that tie by DOM/paint order, and Program is the
+                    FIRST child, so the LATER stage th cells were winning and rendering on top
+                    of it once scrolled underneath — the opposite of the intended layering.
+                    This asymmetry doesn't exist for the course td below: only the first td in
+                    each data row is ever position:sticky at all (the rest are static/
+                    unpositioned), so it always paints above its static siblings regardless of
+                    z-index value — no tie to break there. */}
                 <th style={isMobile
-                  ? { background: 'var(--surface2)', boxShadow: '2px 0 4px rgba(0,0,0,0.08)' }
+                  ? { background: 'var(--surface2)', boxShadow: '2px 0 4px rgba(0,0,0,0.08)', left: 0, zIndex: 4 }
                   : {}
                 }>Program</th>
                 {editMode ? (
@@ -1116,17 +1184,46 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                     className="pillar-row"
                     style={{ '--pillar-color': PILLAR_COLORS[pillar] }}
                   >
+                    {/* Split into a sticky first-column label cell + a plain filler cell
+                        covering the rest of the row, instead of one colSpan cell spanning the
+                        whole row — sticky positioning on a cell that's already as wide as the
+                        entire scrollable row has no "not yet stuck" range to work from, so it
+                        never actually stayed put during horizontal scroll the way the
+                        course/Total/Grand-Total single-column sticky cells do. Splitting it
+                        gives the label cell the same single-column width/sticky behavior as
+                        those, while the filler cell keeps the colored divider band spanning
+                        the full row visually. zIndex:2 — above the regular sticky body cells
+                        (zIndex:1) since this is a sub-header of sorts, but below the true
+                        table header (zIndex:3, index.css) for when a pillar row scrolls up
+                        underneath it during vertical scroll. */}
                     <td
-                      colSpan={visibleStages.length + (editMode ? 2 : 1)}
                       style={{
                         borderLeftColor: PILLAR_COLORS[pillar],
                         color: PILLAR_COLORS[pillar],
-                        background: PILLAR_COLORS[pillar] + '20',
-                        ...(isMobile ? { position: 'sticky', left: 0, zIndex: 1 } : {}),
+                        // Opaque, unlike the filler cell's translucent tint below — this cell
+                        // is the one that goes position:sticky, and a translucent background
+                        // on a sticky cell lets whatever's now scrolled underneath it (this
+                        // same row's own stage-value cells) show through. A plain neutral
+                        // opaque color (e.g. var(--surface2), tried previously) reads as a
+                        // visibly different tone butting up against the translucent band
+                        // beside it — opaquePillarTint computes the actual color that band
+                        // renders as (pillar color blended over white at the same ~12.5%
+                        // ratio PILLAR_COLORS[pillar]+'20' uses), so the sticky cell continues
+                        // the same band seamlessly instead of switching to gray.
+                        background: opaquePillarTint(PILLAR_COLORS[pillar]),
+                        ...(isMobile ? { position: 'sticky', left: 0, zIndex: 2 } : {}),
                       }}
                     >
                       ◆ {pillar}
                     </td>
+                    <td
+                      colSpan={visibleStages.length + (editMode ? 2 : 1) - 1}
+                      style={{
+                        borderLeft: 'none',
+                        color: PILLAR_COLORS[pillar],
+                        background: PILLAR_COLORS[pillar] + '20',
+                      }}
+                    />
                   </tr>
                   {(coursesByPillar[pillar] || []).map(course => {
                     // A course disabled via a real disabledFrom NEVER hides here, at any
@@ -1311,19 +1408,41 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                         if (stage.name === 'Target') {
                           const targetEditable = editMode && appUser?.role === 'admin' && !!teamSelectedLocation && !isDisabledForViewedIntake;
                           const aggregateTarget = getCourseTarget(course.id);
-                          // Per-person breakdown tooltip only makes sense for Team View's
-                          // per-location aggregate (isAdminOrManager, a specific location
-                          // picked) — a personal view already shows exactly one person's own
-                          // number, and "All Locations" would mix multiple locations' people
-                          // into one list, so neither gets a breakdown here.
-                          const targetBreakdownTitle = (isAdminOrManager && teamSelectedLocation)
-                            ? getTargetBreakdownTitle(course.id, teamSelectedLocation)
-                            : undefined;
+                          // Per-person breakdown hover box: available for Team View's
+                          // aggregate at BOTH a specific location and "All Locations" — a
+                          // personal view still shows exactly one person's own number, so it
+                          // never gets a breakdown. This is display-only and independent of
+                          // targetEditable (which still requires a specific location) — the
+                          // hover box's own render below groups by location under "All
+                          // Locations" (targetHoverBox.branchId null) since the same person
+                          // can hold separate targets at different locations.
+                          const targetBreakdownEnabled = isAdminOrManager;
+
+                          // Desktop: hover shows/hides the box, unchanged. Mobile has no
+                          // hover, so a tap toggles it instead — tapping the SAME cell again
+                          // while its box is open closes it (isOpenForThisCell), tapping any
+                          // OTHER cell (or the mobile-only backdrop below) re-opens/closes as
+                          // appropriate. Never wired into the targetEditable branch further
+                          // down — a tap there is already spoken for (resolving/applying an
+                          // edit), so on mobile the breakdown simply isn't available while
+                          // editable, same precedence desktop's hover-only-when-not-editing
+                          // already implies.
+                          const isOpenForThisCell = targetBreakdownEnabled &&
+                            targetHoverBox?.courseId === course.id && targetHoverBox?.branchId === teamSelectedLocation;
+                          const handleTargetCellTap = (e) => {
+                            if (isOpenForThisCell) hideTargetHoverBox();
+                            else showTargetHoverBox(e, course.id, course.name, teamSelectedLocation);
+                          };
 
                           if (!targetEditable) {
                             return (
                               <td key={stage.name}>
-                                <div style={{ textAlign: 'center' }} title={targetBreakdownTitle}>
+                                <div
+                                  style={{ textAlign: 'center' }}
+                                  onMouseEnter={(targetBreakdownEnabled && !isMobile) ? (e => showTargetHoverBox(e, course.id, course.name, teamSelectedLocation)) : undefined}
+                                  onMouseLeave={(targetBreakdownEnabled && !isMobile) ? hideTargetHoverBox : undefined}
+                                  onClick={(targetBreakdownEnabled && isMobile) ? handleTargetCellTap : undefined}
+                                >
                                   <div style={{ fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 13, color: '#166534' }}>
                                     {aggregateTarget || '-'}
                                   </div>
@@ -1355,12 +1474,18 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                               setActiveTargetEdit(prev => (prev?.key === targetCellKey ? null : prev));
                             }
                           };
+                          // No mobile onClick on this branch's own wrapper at all — its
+                          // buttons/input already handle taps (resolving/applying an edit),
+                          // and adding a cell-level tap-to-toggle-breakdown on top would fire
+                          // alongside those, or race with them, for the same tap. Desktop
+                          // hover is unaffected.
                           return (
                             <td key={stage.name}>
                               <div
                                 style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                                 onBlur={handleTargetGroupBlur}
-                                title={!targetActiveEmail ? targetBreakdownTitle : undefined}
+                                onMouseEnter={(targetBreakdownEnabled && !targetActiveEmail && !isMobile) ? (e => showTargetHoverBox(e, course.id, course.name, teamSelectedLocation)) : undefined}
+                                onMouseLeave={(targetBreakdownEnabled && !targetActiveEmail && !isMobile) ? hideTargetHoverBox : undefined}
                               >
                                 <button
                                   onClick={() => applyTargetStep(course.id, course.name, teamSelectedLocation, -1)}
@@ -1883,6 +2008,76 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
           </div>
         </div>
       )}
+      {targetHoverBox && (() => {
+        // targetHoverBox.branchId is set to whatever teamSelectedLocation was at hover time
+        // (see showTargetHoverBox) — null means "All Locations" was active, which needs the
+        // grouped-by-location shape since the same person can hold separate targets at
+        // different locations; a specific location keeps the original flat per-person list.
+        const isAllLocations = !targetHoverBox.branchId;
+        const flatContributors = isAllLocations
+          ? []
+          : getTargetContributors(targetHoverBox.courseId, targetHoverBox.branchId)
+              .filter(c => c.value > 0)
+              .sort((a, b) => b.value - a.value);
+        const groups = isAllLocations
+          ? getAllLocationsTargetContributors(targetHoverBox.courseId)
+          : [];
+        const isEmpty = isAllLocations ? groups.length === 0 : flatContributors.length === 0;
+        return (
+          <>
+            {/* Mobile only: an invisible full-viewport backdrop, same pattern as
+                ProgressionReportPage.jsx's program-picker popover backdrop — tapping
+                anywhere outside the box (including re-tapping the same cell, which sits
+                underneath this backdrop once it's rendered) closes it. Desktop has no
+                backdrop at all; mouseleave already handles dismissal there. */}
+            {isMobile && (
+              <div onClick={hideTargetHoverBox} style={{ position: 'fixed', inset: 0, zIndex: 49 }} />
+            )}
+            {/* Same card recipe (background/border/radius/shadow) as
+                ProgressionReportPage.jsx's program-picker popover, plus per-contributor
+                colored dots borrowed from that file's chart legend styling.
+                pointerEvents:'none' — this is a pure display box, never itself a click
+                target; dismissal is via the cell's own mouseleave (desktop) or the backdrop
+                above (mobile), never the box itself. */}
+            <div style={{
+            position: 'fixed', top: targetHoverBox.top, left: targetHoverBox.left,
+            background: 'var(--surface)', border: '1px solid var(--border2)', borderRadius: 8,
+            boxShadow: '0 4px 16px rgba(0,0,0,0.12)', padding: 12, minWidth: 180, maxWidth: 260,
+            zIndex: 50, pointerEvents: 'none',
+          }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text)', marginBottom: 6 }}>
+              {targetHoverBox.courseName}
+            </div>
+            {isEmpty ? (
+              <div style={{ fontSize: 12, color: 'var(--text3)' }}>No targets set</div>
+            ) : isAllLocations ? (
+              groups.map((group, i) => (
+                <div key={group.branchId} style={{ marginTop: i === 0 ? 0 : 8 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text3)', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: 2 }}>
+                    {group.locationName}
+                  </div>
+                  {group.contributors.sort((a, b) => b.value - a.value).map(c => (
+                    <div key={c.email} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text2)', padding: '2px 0' }}>
+                      <span style={{ width: 8, height: 8, borderRadius: 2, background: avatarColor(c.name), flexShrink: 0, display: 'inline-block' }} />
+                      <span style={{ flex: 1 }}>{c.name}</span>
+                      <span style={{ fontWeight: 700, color: '#166534' }}>{c.value}</span>
+                    </div>
+                  ))}
+                </div>
+              ))
+            ) : (
+              flatContributors.map(c => (
+                <div key={c.email} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text2)', padding: '2px 0' }}>
+                  <span style={{ width: 8, height: 8, borderRadius: 2, background: avatarColor(c.name), flexShrink: 0, display: 'inline-block' }} />
+                  <span style={{ flex: 1 }}>{c.name}</span>
+                  <span style={{ fontWeight: 700, color: '#166534' }}>{c.value}</span>
+                </div>
+              ))
+            )}
+            </div>
+          </>
+        );
+      })()}
       {confirmModal && (
         <div className="modal-overlay" onClick={() => setConfirmModal(null)}>
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 380 }}>
