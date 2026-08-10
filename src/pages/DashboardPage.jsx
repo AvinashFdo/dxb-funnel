@@ -50,9 +50,9 @@ function achColor(pct) {
 
 const EXCLUDED_FROM_FUNNEL = ['Forecast', 'Target', 'Removed', 'Variance'];
 
-function KpiCard({ icon, value, label, subtitle, color, target }) {
+function KpiCard({ icon, value, label, subtitle, color, target, style }) {
   return (
-    <div className="kpi-card">
+    <div className="kpi-card" style={style}>
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
         <div>
           <div className="kpi-label">{label}</div>
@@ -122,11 +122,24 @@ function FunnelChart({ getStageMap, stages, accessibleCourses, totalTarget, isMo
     }, 0);
     return inquiryTotal - sumStages;
   })();
+  const leadConnectedTotal = stTotal(getStageMap, 'Lead Connected', accessibleCourses);
+  const conversionRateTotal = leadConnectedTotal > 0
+    ? ((enrolledValue / leadConnectedTotal) * 100).toFixed(1)
+    : null;
   const forecastColor = stageColorByName('Forecast', stages);
   const removedColor = '#78716c';
 
   return (
-    <div className="card">
+    // minWidth: 0 overrides the default min-width:auto a grid item gets from the outer
+    // "1fr"/"1fr 1fr" charts grid in DashboardPage — without it, this card's min-content
+    // width (computed from its own content, ignoring that .funnel-bar-track can shrink)
+    // was winning over the grid track's "1fr" sizing, forcing the whole column wider than
+    // the viewport on mobile and pushing the bars off the right edge instead of letting
+    // them actually resize to fit. Confirmed directly: every .funnel-bar-track is already
+    // flex:1 (not a fixed pixel width) and every .funnel-label already narrows via
+    // isMobile — the bars were never hard-coded wide, the CONTAINER just wasn't being
+    // constrained to the viewport in the first place.
+    <div className="card" style={{ minWidth: 0 }}>
       <div className="card-header"><span className="card-title">Funnel</span></div>
       <div className="card-body">
         <div className="funnel-chart">
@@ -248,6 +261,20 @@ function FunnelChart({ getStageMap, stages, accessibleCourses, totalTarget, isMo
               {varianceTotal === null ? '-' : `${varianceTotal}`}
             </div>
           </div>
+          <div className="funnel-row">
+            <div className="funnel-label" style={{ color: '#0d9488', width: isMobile ? 80 : undefined }}>Conversion Rate</div>
+            <div className="funnel-bar-track" style={{ background: 'transparent', border: 'none' }} />
+            <div style={{
+              fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 12,
+              color: conversionRateTotal === null ? 'var(--text3)'
+                : Number(conversionRateTotal) > 70 ? 'var(--green)'
+                : Number(conversionRateTotal) >= 30 ? 'var(--amber)'
+                : 'var(--red)',
+              width: 36, textAlign: 'right',
+            }}>
+              {conversionRateTotal === null ? '-' : `${conversionRateTotal}%`}
+            </div>
+          </div>
         </div>
         {inquiryTotal === 0 && (
           <div style={{ fontSize: 11, color: 'var(--text3)', textAlign: 'center', marginTop: 8 }}>
@@ -259,17 +286,35 @@ function FunnelChart({ getStageMap, stages, accessibleCourses, totalTarget, isMo
   );
 }
 
-function PillarPanel({ getStageMap, accessibleCourses, targets }) {
+function PillarPanel({ getStageMap, accessibleCourses, targets, isMobile }) {
   const totalEnrolled = stTotal(getStageMap, 'Enrolled', accessibleCourses);
   const totalTarget = accessibleCourses.reduce((a, c) => {
     const t = (targets || []).find(t => t.courseId === c.id);
     return a + (t?.target || 0);
   }, 0);
+  const totalLeadConnected = stTotal(getStageMap, 'Lead Connected', accessibleCourses);
+  const totalConversionRate = totalLeadConnected > 0
+    ? ((totalEnrolled / totalLeadConnected) * 100).toFixed(1)
+    : null;
+  const conversionColor = (rate) => rate === null ? 'var(--text3)'
+    : Number(rate) > 70 ? 'var(--green)'
+    : Number(rate) >= 30 ? 'var(--amber)'
+    : 'var(--red)';
+
+  const plStagesTotal = (pl, names) => names.reduce((a, n) => a + plStTotal(getStageMap, pl, n, accessibleCourses), 0);
 
   const activePillars = PILLAR_LIST.filter(pl => accessibleCourses.some(c => c.pillar === pl));
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    // Same minWidth:0 grid-item fix as FunnelChart's own root above — this flex column is
+    // this component's contribution to the same outer charts grid, and without it the
+    // Pillar Summary table below (whose .summary-table-scroll intentionally sizes itself
+    // to width:max-content so its own overflow-x:auto container can scroll) was reporting
+    // that full un-scrolled width as this column's min-content, forcing the grid track
+    // wider than the viewport instead of letting the table's own scroll container do its
+    // job — same root cause as the Funnel bars overflowing, just surfacing as "cramped
+    // Pillar Summary" instead of "cut-off bars".
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
       {/* Enrolled by Pillar */}
       <div className="card">
         <div className="card-header"><span className="card-title">Enrolled by Pillar</span></div>
@@ -291,7 +336,7 @@ function PillarPanel({ getStageMap, accessibleCourses, targets }) {
                 : 100;
               return (
                 <div key={pl} className="pillar-bar-row">
-                  <div className="pillar-bar-label">{pl}</div>
+                  <div className="pillar-bar-label" style={{ width: isMobile ? 80 : undefined }}>{pl}</div>
                   <div className="pillar-bar-track" style={{ position: 'relative' }}>
                     <div className="pillar-bar-fill" style={{ width: `${barWidth}%`, background: PILLAR_COLORS[pl] }} />
                     {pillarTarget > 0 && (
@@ -325,15 +370,18 @@ function PillarPanel({ getStageMap, accessibleCourses, targets }) {
       {/* Pillar Summary */}
       <div className="card">
         <div className="card-header"><span className="card-title">Pillar Summary</span></div>
-        <div className="card-body" style={{ padding: '12px 0 0' }}>
-          <table className="summary-table">
+        <div className="card-body" style={{ padding: '12px 0 0', overflowX: 'auto' }}>
+          <table className="summary-table summary-table-scroll">
             <thead>
               <tr>
-                <th style={{ textAlign: 'left', paddingLeft: 16 }}>Pillar</th>
-                {['Inquiry', 'Prospect', 'Application Sent', 'Enrolled'].map(s => (
-                  <th key={s} className="center">{s}</th>
-                ))}
+                <th style={{ textAlign: 'left', paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface2)', zIndex: 2, boxShadow: '2px 0 4px rgba(0,0,0,0.08)' }}>Pillar</th>
+                <th className="center">Inquiry</th>
+                <th className="center">Leads</th>
+                <th className="center">Prospects</th>
+                <th className="center">Applications</th>
+                <th className="center">Enrolled</th>
                 <th className="center">Target</th>
+                <th className="center">Conversion Rate</th>
                 <th className="center">Achievement</th>
               </tr>
             </thead>
@@ -345,21 +393,31 @@ function PillarPanel({ getStageMap, accessibleCourses, targets }) {
                     const t = (targets || []).find(t => t.courseId === c.id);
                     return a + (t?.target || 0);
                   }, 0);
+                const inquiry = plStTotal(getStageMap, pl, 'Inquiry', accessibleCourses);
+                const leads = plStagesTotal(pl, ['Lead Connected']);
+                const prospects = plStagesTotal(pl, ['Hot Prospect', 'Application Sent']);
+                const apps = plStagesTotal(pl, ['Application Received']);
                 const enrolled = plStTotal(getStageMap, pl, 'Enrolled', accessibleCourses);
                 const pct = pillarTarget > 0 ? Math.round((enrolled / pillarTarget) * 100) : null;
+                const convRate = leads > 0 ? ((enrolled / leads) * 100).toFixed(1) : null;
                 return (
                   <tr key={pl}>
-                    <td style={{ paddingLeft: 16 }}>
+                    <td style={{ paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' }}>
                       <span style={{
                         display: 'inline-block', width: 8, height: 8,
                         borderRadius: '50%', background: PILLAR_COLORS[pl], marginRight: 6,
                       }} />
                       {pl}
                     </td>
-                    {['Inquiry', 'Prospect', 'Application Sent', 'Enrolled'].map(s => (
-                      <td key={s} className="center" style={s === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{plStTotal(getStageMap, pl, s, accessibleCourses) || '-'}</td>
-                    ))}
+                    <td className="center">{inquiry || '-'}</td>
+                    <td className="center">{leads || '-'}</td>
+                    <td className="center">{prospects || '-'}</td>
+                    <td className="center">{apps || '-'}</td>
+                    <td className="center" style={{ color: 'var(--green)', fontWeight: 700 }}>{enrolled || '-'}</td>
                     <td className="center">{pillarTarget || '-'}</td>
+                    <td className="center" style={{ fontWeight: 700, color: conversionColor(convRate) }}>
+                      {convRate !== null ? `${convRate}%` : '-'}
+                    </td>
                     <td className="center" style={{ fontWeight: 700, color: pct !== null ? achColor(pct) : undefined }}>
                       {pct !== null ? `${pct}%` : '-'}
                     </td>
@@ -367,11 +425,16 @@ function PillarPanel({ getStageMap, accessibleCourses, targets }) {
                 );
               })}
               <tr className="total-row">
-                <td style={{ paddingLeft: 16 }}>Total</td>
-                {['Inquiry', 'Prospect', 'Application Sent', 'Enrolled'].map(s => (
-                  <td key={s} className="center" style={s === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{stTotal(getStageMap, s, accessibleCourses) || '-'}</td>
-                ))}
+                <td style={{ paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface2)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' }}>Total</td>
+                <td className="center">{stTotal(getStageMap, 'Inquiry', accessibleCourses) || '-'}</td>
+                <td className="center">{totalLeadConnected || '-'}</td>
+                <td className="center">{stTotal(getStageMap, 'Hot Prospect', accessibleCourses) + stTotal(getStageMap, 'Application Sent', accessibleCourses) || '-'}</td>
+                <td className="center">{stTotal(getStageMap, 'Application Received', accessibleCourses) || '-'}</td>
+                <td className="center" style={{ color: 'var(--green)', fontWeight: 700 }}>{totalEnrolled || '-'}</td>
                 <td className="center">{totalTarget || '-'}</td>
+                <td className="center" style={{ fontWeight: 700, color: conversionColor(totalConversionRate) }}>
+                  {totalConversionRate !== null ? `${totalConversionRate}%` : '-'}
+                </td>
                 <td className="center" style={{ fontWeight: 700, color: totalTarget > 0 ? achColor(Math.round((totalEnrolled / totalTarget) * 100)) : undefined }}>
                   {totalTarget > 0 ? `${Math.round((totalEnrolled / totalTarget) * 100)}%` : '-'}
                 </td>
@@ -623,24 +686,24 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
           />
           <KpiCard
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>}
-            value={stagesTotalByNames(['Lead (Contacted)', 'Lead Connected'])}
+            value={stagesTotalByNames(['Lead Connected'])}
             label="Leads"
-            subtitle="Contacted + Connected"
-            color={stageColorByName('Lead (Contacted)', stages)}
+            subtitle="Connected"
+            color={stageColorByName('Lead Connected', stages)}
           />
           <KpiCard
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>}
-            value={stagesTotalByNames(['Prospect', 'Hot Prospect'])}
+            value={stagesTotalByNames(['Hot Prospect', 'Application Sent'])}
             label="Prospects"
-            subtitle="Prospect + Hot Prospect"
-            color={stageColorByName('Prospect', stages)}
+            subtitle="Hot Prospect + Application Sent"
+            color={stageColorByName('Application Sent', stages)}
           />
           <KpiCard
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>}
-            value={stagesTotalByNames(['Application Sent', 'Application Received'])}
+            value={stagesTotalByNames(['Application Received'])}
             label="Applications"
-            subtitle="Sent + Received"
-            color={stageColorByName('Application Sent', stages)}
+            subtitle="Application Received"
+            color={stageColorByName('Application Received', stages)}
           />
           <KpiCard
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>}
@@ -648,13 +711,14 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
             label="Enrolled"
             color={stageColorByName('Enrolled', stages)}
             target={totalTarget}
+            style={isMobile ? { gridColumn: 'span 2' } : undefined}
           />
         </div>
 
         {/* Charts */}
         <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 16 }}>
           <FunnelChart getStageMap={getCourseStageMap} stages={visibleStages} accessibleCourses={accessibleCourses} totalTarget={totalTarget} isMobile={isMobile} />
-          <PillarPanel getStageMap={getCourseStageMap} accessibleCourses={accessibleCourses} targets={myTargets} />
+          <PillarPanel getStageMap={getCourseStageMap} accessibleCourses={accessibleCourses} targets={myTargets} isMobile={isMobile} />
         </div>
 
         {/* Course Summary */}
@@ -708,19 +772,15 @@ function CourseSummary({ getStageMap, accessibleCourses, targets }) {
   const rows = sorted.map(c => {
     const cd = getStageMap(c.name);
     const inquiry   = cd['Inquiry'] || 0;
-    const leads     = (cd['Lead (Contacted)'] || 0) + (cd['Lead Connected'] || 0);
-    const prospects = (cd['Prospect'] || 0) + (cd['Hot Prospect'] || 0);
-    const apps      = (cd['Application Sent'] || 0) + (cd['Application Received'] || 0);
+    const leads     = cd['Lead Connected'] || 0;
+    const prospects = (cd['Hot Prospect'] || 0) + (cd['Application Sent'] || 0);
+    const apps      = cd['Application Received'] || 0;
     const forecast  = calcForecast(cd);
     const enrolled  = cd['Enrolled'] || 0;
     const target    = (targets || []).find(t => t.courseId === c.id)?.target || 0;
     const ach       = target > 0 ? Math.round((enrolled / target) * 100) : null;
-    const sumStages = (cd['Lead (Contacted)'] || 0) + (cd['Lead Connected'] || 0) +
-      (cd['Prospect'] || 0) + (cd['Hot Prospect'] || 0) +
-      (cd['Application Sent'] || 0) + (cd['Application Received'] || 0) +
-      (cd['Approved'] || 0) + (cd['Enrolled'] || 0) + (cd['Removed'] || 0);
-    const variance  = inquiry === 0 ? null : inquiry - sumStages;
-    return { c, inquiry, leads, prospects, apps, forecast, enrolled, target, ach, sumStages, variance };
+    const convRate  = leads > 0 ? ((enrolled / leads) * 100).toFixed(1) : null;
+    return { c, inquiry, leads, prospects, apps, forecast, enrolled, target, ach, convRate };
   });
 
   const totals = rows.reduce((a, r) => ({
@@ -731,11 +791,14 @@ function CourseSummary({ getStageMap, accessibleCourses, targets }) {
     forecast:  a.forecast  + r.forecast,
     enrolled:  a.enrolled  + r.enrolled,
     target:    a.target    + r.target,
-    sumStages: a.sumStages + r.sumStages,
-  }), { inquiry: 0, leads: 0, prospects: 0, apps: 0, forecast: 0, enrolled: 0, target: 0, sumStages: 0 });
+  }), { inquiry: 0, leads: 0, prospects: 0, apps: 0, forecast: 0, enrolled: 0, target: 0 });
 
   const totalAch = totals.target > 0 ? Math.round((totals.enrolled / totals.target) * 100) : null;
-  const totalVariance = totals.inquiry === 0 ? null : totals.inquiry - totals.sumStages;
+  const totalConvRate = totals.leads > 0 ? ((totals.enrolled / totals.leads) * 100).toFixed(1) : null;
+  const conversionColor = (rate) => rate === null ? 'var(--text3)'
+    : Number(rate) > 70 ? 'var(--green)'
+    : Number(rate) >= 30 ? 'var(--amber)'
+    : 'var(--red)';
 
   const fmt = (v) => v || '-';
 
@@ -746,11 +809,10 @@ function CourseSummary({ getStageMap, accessibleCourses, targets }) {
       </div>
       <div className="card-body" style={{ padding: '12px 0 0' }}>
         <div style={{ overflowX: 'auto' }}>
-          <table className="summary-table" style={{ fontSize: 12 }}>
+          <table className="summary-table summary-table-scroll" style={{ fontSize: 12 }}>
             <thead>
               <tr>
-                <th style={{ textAlign: 'left', paddingLeft: 16 }}>Program</th>
-                <th style={{ textAlign: 'left' }}>Pillar</th>
+                <th style={{ textAlign: 'left', paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface2)', zIndex: 2, boxShadow: '2px 0 4px rgba(0,0,0,0.08)' }}>Program</th>
                 <th className="center">Inquiry</th>
                 <th className="center">Leads</th>
                 <th className="center">Prospects</th>
@@ -758,21 +820,14 @@ function CourseSummary({ getStageMap, accessibleCourses, targets }) {
                 <th className="center">Forecast</th>
                 <th className="center">Enrolled</th>
                 <th className="center">Target</th>
+                <th className="center">Conversion Rate</th>
                 <th className="center">Achievement</th>
-                <th className="center">Variance</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map(({ c, inquiry, leads, prospects, apps, forecast, enrolled, target, ach, variance }) => (
+              {rows.map(({ c, inquiry, leads, prospects, apps, forecast, enrolled, target, ach, convRate }) => (
                 <tr key={c.id}>
-                  <td style={{ paddingLeft: 16 }}>{c.name}</td>
-                  <td>
-                    <span style={{
-                      display: 'inline-block', width: 8, height: 8,
-                      borderRadius: '50%', background: PILLAR_COLORS[c.pillar], marginRight: 6,
-                    }} />
-                    {c.pillar}
-                  </td>
+                  <td style={{ paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' }}>{c.name}</td>
                   <td className="center">{fmt(inquiry)}</td>
                   <td className="center">{fmt(leads)}</td>
                   <td className="center">{fmt(prospects)}</td>
@@ -780,16 +835,16 @@ function CourseSummary({ getStageMap, accessibleCourses, targets }) {
                   <td className="center">{fmt(forecast)}</td>
                   <td className="center" style={{ color: 'var(--green)', fontWeight: 700 }}>{fmt(enrolled)}</td>
                   <td className="center">{fmt(target)}</td>
+                  <td className="center" style={{ fontWeight: 700, color: conversionColor(convRate) }}>
+                    {convRate !== null ? `${convRate}%` : '-'}
+                  </td>
                   <td className="center" style={{ fontWeight: 700, color: ach !== null ? achColor(ach) : undefined }}>
                     {ach !== null ? `${ach}%` : '-'}
-                  </td>
-                  <td className="center" style={{ fontWeight: 700, color: variance === null ? 'var(--text3)' : variance < 0 ? 'var(--red)' : variance > 5 ? 'var(--amber)' : 'var(--green)' }}>
-                    {variance === null ? '-' : variance}
                   </td>
                 </tr>
               ))}
               <tr className="total-row">
-                <td style={{ paddingLeft: 16 }} colSpan={2}>Total</td>
+                <td style={{ paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface2)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' }}>Total</td>
                 <td className="center">{fmt(totals.inquiry)}</td>
                 <td className="center">{fmt(totals.leads)}</td>
                 <td className="center">{fmt(totals.prospects)}</td>
@@ -797,11 +852,11 @@ function CourseSummary({ getStageMap, accessibleCourses, targets }) {
                 <td className="center">{fmt(totals.forecast)}</td>
                 <td className="center" style={{ color: 'var(--green)', fontWeight: 700 }}>{fmt(totals.enrolled)}</td>
                 <td className="center">{fmt(totals.target)}</td>
+                <td className="center" style={{ fontWeight: 700, color: conversionColor(totalConvRate) }}>
+                  {totalConvRate !== null ? `${totalConvRate}%` : '-'}
+                </td>
                 <td className="center" style={{ fontWeight: 700, color: totalAch !== null ? achColor(totalAch) : undefined }}>
                   {totalAch !== null ? `${totalAch}%` : '-'}
-                </td>
-                <td className="center" style={{ fontWeight: 700, color: totalVariance === null ? 'var(--text3)' : totalVariance < 0 ? 'var(--red)' : totalVariance > 5 ? 'var(--amber)' : 'var(--green)' }}>
-                  {totalVariance === null ? '-' : totalVariance}
                 </td>
               </tr>
             </tbody>

@@ -304,6 +304,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
     const courseIds  = getUserCourseIds(userRecord, teamSelectedLocation);
     const enr = filteredCourses.reduce((a, c) => a + (getCourseStageMap(p, c.name, teamSelectedLocation)['Enrolled'] || 0), 0);
     const inq = filteredCourses.reduce((a, c) => a + (getCourseStageMap(p, c.name, teamSelectedLocation)['Inquiry'] || 0), 0);
+    const leadConnected = filteredCourses.reduce((a, c) => a + (getCourseStageMap(p, c.name, teamSelectedLocation)['Lead Connected'] || 0), 0);
     const memberTarget = (() => {
       const relevantCourses = filteredCourses.filter(c => {
         const hasTarget = getCourseTargetForEmail(targets, c.id, teamSelectedLocation, email) > 0;
@@ -321,7 +322,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
       // getCourseTarget's team-wide sum (which would show the same total on every row).
       return relevantCourses.reduce((a, c) => a + getCourseTargetForEmail(targets, c.id, teamSelectedLocation, email), 0);
     })();
-    return { email, name, enr, inq, memberTarget };
+    return { email, name, enr, inq, leadConnected, memberTarget };
   });
 
   const visibleMembers = teamSelectedPillar
@@ -579,39 +580,39 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
               <div>
                 <div className="kpi-label">{kpiPrefix}Leads</div>
-                <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Contacted + Connected</div>
+                <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Connected</div>
               </div>
-              <div style={{ color: stageColorByName('Lead (Contacted)', stages), opacity: 0.8 }}>
+              <div style={{ color: stageColorByName('Lead Connected', stages), opacity: 0.8 }}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
               </div>
             </div>
-            <div className="kpi-value" style={{ color: stageColorByName('Lead (Contacted)', stages) }}>{stagesTotalByNames(['Lead (Contacted)', 'Lead Connected'])}</div>
+            <div className="kpi-value" style={{ color: stageColorByName('Lead Connected', stages) }}>{stagesTotalByNames(['Lead Connected'])}</div>
           </div>
           <div className="kpi-card">
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
               <div>
                 <div className="kpi-label">{kpiPrefix}Prospects</div>
-                <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Prospect + Hot Prospect</div>
+                <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Hot Prospect + Application Sent</div>
               </div>
-              <div style={{ color: stageColorByName('Prospect', stages), opacity: 0.8 }}>
+              <div style={{ color: stageColorByName('Application Sent', stages), opacity: 0.8 }}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
               </div>
             </div>
-            <div className="kpi-value" style={{ color: stageColorByName('Prospect', stages) }}>{stagesTotalByNames(['Prospect', 'Hot Prospect'])}</div>
+            <div className="kpi-value" style={{ color: stageColorByName('Application Sent', stages) }}>{stagesTotalByNames(['Hot Prospect', 'Application Sent'])}</div>
           </div>
           <div className="kpi-card">
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
               <div>
                 <div className="kpi-label">{kpiPrefix}Applications</div>
-                <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Sent + Received</div>
+                <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Application Received</div>
               </div>
-              <div style={{ color: stageColorByName('Application Sent', stages), opacity: 0.8 }}>
+              <div style={{ color: stageColorByName('Application Received', stages), opacity: 0.8 }}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
               </div>
             </div>
-            <div className="kpi-value" style={{ color: stageColorByName('Application Sent', stages) }}>{stagesTotalByNames(['Application Sent', 'Application Received'])}</div>
+            <div className="kpi-value" style={{ color: stageColorByName('Application Received', stages) }}>{stagesTotalByNames(['Application Received'])}</div>
           </div>
-          <div className="kpi-card">
+          <div className="kpi-card" style={isMobile ? { gridColumn: 'span 2' } : undefined}>
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
               <div className="kpi-label">{kpiPrefix}Enrolled</div>
               <div style={{ color: stageColorByName('Enrolled', stages), opacity: 0.8 }}>
@@ -715,6 +716,8 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                     }, 0);
                     return inq - sumStages;
                   })();
+                  const leadConnectedTotalTeam = stTotal(filteredAgg, 'Lead Connected', filteredCourses);
+                  const conversionRateTeam = leadConnectedTotalTeam > 0 ? ((totalEnrolled / leadConnectedTotalTeam) * 100).toFixed(1) : null;
                   return (
                     <>
                       <div style={{ borderTop: '1px dashed var(--border)', margin: '8px 0' }} />
@@ -773,6 +776,20 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                           width: 36, textAlign: 'right',
                         }}>
                           {varianceTotalTeam === null ? '-' : `${varianceTotalTeam}`}
+                        </div>
+                      </div>
+                      <div className="funnel-row">
+                        <div className="funnel-label" style={{ color: 'var(--text2)' }}>Conversion Rate</div>
+                        <div className="funnel-bar-track" style={{ background: 'transparent', border: 'none' }} />
+                        <div style={{
+                          fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 12,
+                          color: conversionRateTeam === null ? 'var(--text3)'
+                            : Number(conversionRateTeam) > 70 ? 'var(--green)'
+                            : Number(conversionRateTeam) >= 30 ? 'var(--amber)'
+                            : 'var(--red)',
+                          width: 36, textAlign: 'right',
+                        }}>
+                          {conversionRateTeam === null ? '-' : `${conversionRateTeam}%`}
                         </div>
                       </div>
                     </>
@@ -866,7 +883,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                     <table className="summary-table summary-table-scroll">
                       <thead>
                         <tr>
-                          <th style={{ textAlign: 'left', paddingLeft: 16 }}>Program</th>
+                          <th style={{ textAlign: 'left', paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface2)', zIndex: 2, boxShadow: '2px 0 4px rgba(0,0,0,0.08)' }}>Program</th>
                           {breakdownStages.map(s => (
                             <th key={s.name} className="center">{s.name}</th>
                           ))}
@@ -897,7 +914,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                           );
                           return (
                             <tr key={c.id}>
-                              <td style={{ paddingLeft: 16, fontWeight: 500 }}>{c.name}</td>
+                              <td style={{ paddingLeft: 16, fontWeight: 500, position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' }}>{c.name}</td>
                               {breakdownStages.map(s => (
                                 <td key={s.name} className="center" style={s.name === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{d[s.name] || '-'}</td>
                               ))}
@@ -952,7 +969,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                         <table className="summary-table summary-table-scroll">
                           <thead>
                             <tr>
-                              <th style={{ textAlign: 'left', paddingLeft: 16 }}>Member</th>
+                              <th style={{ textAlign: 'left', paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface2)', zIndex: 2, boxShadow: '2px 0 4px rgba(0,0,0,0.08)' }}>Member</th>
                               {breakdownStages.map(s => (
                                 <th key={s.name} className="center">{s.name}</th>
                               ))}
@@ -962,7 +979,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                           <tbody>
                             {courseMembers.map(m => (
                               <tr key={m.email}>
-                                <td style={{ paddingLeft: 16 }}>
+                                <td style={{ paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' }}>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                                     <div style={{
                                       width: 28, height: 28, borderRadius: '50%',
@@ -981,7 +998,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                               </tr>
                             ))}
                             <tr className="total-row">
-                              <td style={{ paddingLeft: 16 }}>Total</td>
+                              <td style={{ paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface2)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' }}>Total</td>
                               {breakdownStages.map(s => {
                                 const sum = courseMembers.reduce((a, m) => a + (m.courseData[s.name] || 0), 0);
                                 return <td key={s.name} className="center" style={s.name === 'Enrolled' ? { color: 'var(--green)', fontWeight: 700 } : undefined}>{sum || '-'}</td>;
@@ -998,21 +1015,22 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                   <table className="summary-table summary-table-scroll">
                     <thead>
                       <tr>
-                        <th style={{ textAlign: 'left', paddingLeft: 16 }}>Name</th>
+                        <th style={{ textAlign: 'left', paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface2)', zIndex: 2, boxShadow: '2px 0 4px rgba(0,0,0,0.08)' }}>Name</th>
                         <th className="center">Inquiry</th>
+                        <th className="center">Lead Connected</th>
                         <th className="center">Enrolled</th>
                         <th className="center">Target</th>
-                        <th className="center">Efficiency</th>
+                        <th className="center">Conversion Rate</th>
                         <th className="center">Achievement</th>
                       </tr>
                     </thead>
                     <tbody>
                       {visibleMembers.map(m => {
                         const pct = m.memberTarget > 0 ? Math.round((m.enr / m.memberTarget) * 100) : null;
-                        const efficiency = m.inq > 0 ? ((m.enr / m.inq) * 100).toFixed(1) : null;
+                        const conversionRate = m.leadConnected > 0 ? ((m.enr / m.leadConnected) * 100).toFixed(1) : null;
                         return (
                           <tr key={m.email}>
-                            <td style={{ paddingLeft: 16 }}>
+                            <td style={{ paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' }}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                                 <div style={{
                                   width: 28, height: 28, borderRadius: '50%',
@@ -1025,14 +1043,15 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                               </div>
                             </td>
                             <td className="center">{m.inq || '-'}</td>
+                            <td className="center">{m.leadConnected || '-'}</td>
                             <td className="center">
                               <span style={{ fontWeight: 700, color: 'var(--green)' }}>
                                 {m.enr || '-'}
                               </span>
                             </td>
                             <td className="center">{m.memberTarget || '-'}</td>
-                            <td className="center" style={{ fontWeight: 700, color: efficiency === null ? 'var(--text3)' : Number(efficiency) >= 10 ? 'var(--green)' : Number(efficiency) >= 5 ? 'var(--amber)' : 'var(--red)' }}>
-                              {efficiency === null ? '-' : `${efficiency}%`}
+                            <td className="center" style={{ fontWeight: 700, color: conversionRate === null ? 'var(--text3)' : Number(conversionRate) > 70 ? 'var(--green)' : Number(conversionRate) >= 30 ? 'var(--amber)' : 'var(--red)' }}>
+                              {conversionRate === null ? '-' : `${conversionRate}%`}
                             </td>
                             <td className="center" style={{ fontWeight: 700, color: pct !== null ? achColor(pct) : undefined }}>
                               {pct !== null ? `${pct}%` : '-'}
@@ -1041,20 +1060,22 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                         );
                       })}
                       <tr className="total-row">
-                        <td style={{ paddingLeft: 16 }}>Total</td>
+                        <td style={{ paddingLeft: 16, position: 'sticky', left: 0, background: 'var(--surface2)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' }}>Total</td>
                         {(() => {
                           const totalInq = visibleMembers.reduce((a, m) => a + m.inq, 0);
                           const totalEnr = visibleMembers.reduce((a, m) => a + m.enr, 0);
+                          const totalLeadConnected = visibleMembers.reduce((a, m) => a + m.leadConnected, 0);
                           const totalTarget2 = visibleMembers.reduce((a, m) => a + m.memberTarget, 0);
-                          const totalEfficiency = totalInq > 0 ? ((totalEnr / totalInq) * 100).toFixed(1) : null;
+                          const totalConversionRate = totalLeadConnected > 0 ? ((totalEnr / totalLeadConnected) * 100).toFixed(1) : null;
                           const totalAch = totalTarget2 > 0 ? Math.round((totalEnr / totalTarget2) * 100) : null;
                           return (
                             <>
                               <td className="center">{totalInq || '-'}</td>
+                              <td className="center">{totalLeadConnected || '-'}</td>
                               <td className="center">{totalEnr || '-'}</td>
                               <td className="center">{totalTarget2 || '-'}</td>
-                              <td className="center" style={{ fontWeight: 700, color: totalEfficiency === null ? 'var(--text3)' : Number(totalEfficiency) >= 10 ? 'var(--green)' : Number(totalEfficiency) >= 5 ? 'var(--amber)' : 'var(--red)' }}>
-                                {totalEfficiency === null ? '-' : `${totalEfficiency}%`}
+                              <td className="center" style={{ fontWeight: 700, color: totalConversionRate === null ? 'var(--text3)' : Number(totalConversionRate) > 70 ? 'var(--green)' : Number(totalConversionRate) >= 30 ? 'var(--amber)' : 'var(--red)' }}>
+                                {totalConversionRate === null ? '-' : `${totalConversionRate}%`}
                               </td>
                               <td className="center" style={{ fontWeight: 700, color: totalAch !== null ? achColor(totalAch) : undefined }}>
                                 {totalAch !== null ? `${totalAch}%` : '-'}

@@ -74,6 +74,32 @@ function formatStageName(name) {
 export default function EntryPage({ appUser, intake, stages, refreshStages, courses, refreshCourses, targets, refreshTargets, viewMode, onViewModeChange, realRole, branches, teamSelectedLocation, onTeamLocationFilter, personalSelectedLocation, onPersonalLocationFilter }) {
   const { month, year } = intake;
   const isMobile = useIsMobile();
+  // Shared mobile-only fixed width for every stage column (th AND every row's td in that
+  // column — header, plain-text Team Entry cells, calculated Forecast/Variance cells, the
+  // Target stepper, the generic Inquiry/personal-entry stepper, and the Total/Grand Total
+  // rows) so the column renders at the SAME width regardless of which cell type is inside
+  // it. Without this, HTML table auto-layout sizes each column to whatever its single
+  // widest cell needs — previously that was always the stepper's own natural content width
+  // (buttons + input side by side), making every stage column on My Entry far wider than
+  // the same column on Team Entry (whose plain-text cells need almost no width at all).
+  // Pinning every cell in the column to this one value forces the stepper to compress into
+  // it instead (see STAGE_COL_MOBILE_HEADER_STYLE's font/padding tightening, and the
+  // vertical stepper layout below) rather than the column expanding to fit the stepper.
+  const STAGE_COL_MOBILE_WIDTH = 64;
+  const stageColMobileStyle = isMobile
+    ? { width: STAGE_COL_MOBILE_WIDTH, minWidth: STAGE_COL_MOBILE_WIDTH, maxWidth: STAGE_COL_MOBILE_WIDTH }
+    : {};
+  // Header text needs its own tighter font/letter-spacing/padding on top of the fixed
+  // width — at the table's normal 10px/uppercase/0.8px-letter-spacing header styling, a
+  // single unbreakable word chunk like "APPLICATION" (from formatStageName's word-boundary
+  // split of "Application Received") is wider than 64px on its own, so word-break:break-word
+  // would fall back to splitting it letter-by-letter once it no longer fits — the exact
+  // "wrapping awkwardly letter-by-letter" symptom reported. Shrinking font-size and
+  // letter-spacing here keeps that same word-boundary split (formatStageName is unchanged)
+  // fitting on one line within the fixed column width instead.
+  const stageColMobileHeaderStyle = isMobile
+    ? { ...stageColMobileStyle, fontSize: 8, letterSpacing: 0.2, padding: '6px 2px 5px', lineHeight: 1.2 }
+    : {};
   const [data, setData]         = useState({});
   const [saveStatus, setSave]   = useState('idle'); // idle | saving | saved | error
   const saveTimer               = useRef(null);
@@ -1140,7 +1166,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                 {editMode ? (
                   <>
                     {visibleStages.map((s) => (
-                      <th key={s.name} style={{ background: s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages), color: '#fff' }}>
+                      <th key={s.name} style={{ ...stageColMobileHeaderStyle, background: s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages), color: '#fff' }}>
                         <span>{formatStageName(s.name)}</span>
                         <button
                           style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'rgba(255,255,255,0.8)', padding: '2px 4px', borderRadius: 4, display: 'inline-flex', alignItems: 'center', verticalAlign: 'middle' }}
@@ -1171,7 +1197,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                 ) : (
                   <>
                     {visibleStages.map((s) => (
-                      <th key={s.name} style={{ background: s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages), color: '#fff' }}>{formatStageName(s.name)}</th>
+                      <th key={s.name} style={{ ...stageColMobileHeaderStyle, background: s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages), color: '#fff' }}>{formatStageName(s.name)}</th>
                     ))}
                   </>
                 )}
@@ -1213,7 +1239,17 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                         // ratio PILLAR_COLORS[pillar]+'20' uses), so the sticky cell continues
                         // the same band seamlessly instead of switching to gray.
                         background: opaquePillarTint(PILLAR_COLORS[pillar]),
-                        ...(isMobile ? { position: 'sticky', left: 0, zIndex: 2 } : {}),
+                        // Mobile-only: a long pillar name (e.g. "SOCIAL SCIENCE AND
+                        // PROFESSIONS") at the row's normal 10px/uppercase/1.5px-letterspacing
+                        // styling, combined with .entry-table td:first-child's inherited
+                        // white-space:nowrap, forces this sticky column far wider than any
+                        // course name ever does — on a narrow screen that eats most of the
+                        // visible scroll width. Shrinking the font and letting it wrap keeps
+                        // the column's width pinned to the widest course name instead (the
+                        // column is shared across every row), so the pillar label wraps to 2
+                        // lines within that width rather than blowing it out. Desktop is
+                        // untouched — .entry-table td:first-child's nowrap still applies there.
+                        ...(isMobile ? { position: 'sticky', left: 0, zIndex: 2, fontSize: 9, whiteSpace: 'normal', lineHeight: 1.3 } : {}),
                       }}
                     >
                       ◆ {pillar}
@@ -1391,7 +1427,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                             : stage.name === 'Variance' ? `${calcValue}`
                             : calcValue;
                           return (
-                            <td key={stage.name} style={{ textAlign: 'center' }}>
+                            <td key={stage.name} style={{ ...stageColMobileStyle, textAlign: 'center' }}>
                               <span style={{
                                 fontFamily: 'var(--mono)', fontWeight: 600, fontSize: 12,
                                 color: stage.name === 'Variance'
@@ -1438,7 +1474,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
 
                           if (!targetEditable) {
                             return (
-                              <td key={stage.name}>
+                              <td key={stage.name} style={stageColMobileStyle}>
                                 <div
                                   style={{ textAlign: 'center' }}
                                   onMouseEnter={(targetBreakdownEnabled && !isMobile) ? (e => showTargetHoverBox(e, course.id, course.name, teamSelectedLocation)) : undefined}
@@ -1482,36 +1518,73 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                           // alongside those, or race with them, for the same tap. Desktop
                           // hover is unaffected.
                           return (
-                            <td key={stage.name}>
+                            <td key={stage.name} style={stageColMobileStyle}>
                               <div
-                                style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                // Mobile: the fixed 64px stage column (see stageColMobileStyle
+                                // above) has no room for minus/input/plus side by side at
+                                // their normal sizing, so the stepper stacks vertically —
+                                // input on top, both buttons in a row underneath — instead of
+                                // the column expanding to fit a horizontal row. Desktop is
+                                // unchanged.
+                                style={isMobile
+                                  ? { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }
+                                  : { display: 'flex', alignItems: 'center', justifyContent: 'center' }
+                                }
                                 onBlur={handleTargetGroupBlur}
                                 onMouseEnter={(targetBreakdownEnabled && !targetActiveEmail && !isMobile) ? (e => showTargetHoverBox(e, course.id, course.name, teamSelectedLocation)) : undefined}
                                 onMouseLeave={(targetBreakdownEnabled && !targetActiveEmail && !isMobile) ? hideTargetHoverBox : undefined}
                               >
-                                <button
-                                  onClick={() => applyTargetStep(course.id, course.name, teamSelectedLocation, -1)}
-                                  style={{ width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '4px 0 0 4px', cursor: 'pointer', fontSize: 14, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', opacity: (targetCellVal === 0 || targetNoCandidates) ? 0.4 : 1, pointerEvents: (targetCellVal === 0 || targetNoCandidates) ? 'none' : 'auto' }}
-                                  onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
-                                  onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
-                                >−</button>
-                                <input
-                                  className="entry-input"
-                                  type="number"
-                                  min="0"
-                                  value={targetCellVal || ''}
-                                  placeholder="0"
-                                  onChange={e => applyTargetTyped(course.id, course.name, teamSelectedLocation, parseInt(e.target.value) || 0)}
-                                  readOnly={targetNoCandidates}
-                                  disabled={targetNoCandidates}
-                                  style={{ width: 44, borderRadius: 0, borderLeft: 'none', borderRight: 'none', textAlign: 'center', cursor: targetNoCandidates ? 'default' : undefined, background: targetNoCandidates ? 'var(--surface2)' : undefined }}
-                                />
-                                <button
-                                  onClick={() => applyTargetStep(course.id, course.name, teamSelectedLocation, 1)}
-                                  style={{ width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '0 4px 4px 0', cursor: 'pointer', fontSize: 14, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', opacity: targetNoCandidates ? 0.5 : 1, pointerEvents: targetNoCandidates ? 'none' : 'auto' }}
-                                  onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
-                                  onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
-                                >+</button>
+                                {isMobile ? (
+                                  <>
+                                    <input
+                                      className="entry-input"
+                                      type="number"
+                                      min="0"
+                                      value={targetCellVal || ''}
+                                      placeholder="0"
+                                      onChange={e => applyTargetTyped(course.id, course.name, teamSelectedLocation, parseInt(e.target.value) || 0)}
+                                      readOnly={targetNoCandidates}
+                                      disabled={targetNoCandidates}
+                                      style={{ width: 30, fontSize: 11, padding: '4px 2px', borderRadius: 4, textAlign: 'center', cursor: targetNoCandidates ? 'default' : undefined, background: targetNoCandidates ? 'var(--surface2)' : undefined }}
+                                    />
+                                    <div style={{ display: 'flex', gap: 2 }}>
+                                      <button
+                                        onClick={() => applyTargetStep(course.id, course.name, teamSelectedLocation, -1)}
+                                        style={{ width: 18, height: 20, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 4, cursor: 'pointer', fontSize: 12, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', flexShrink: 0, opacity: (targetCellVal === 0 || targetNoCandidates) ? 0.4 : 1, pointerEvents: (targetCellVal === 0 || targetNoCandidates) ? 'none' : 'auto' }}
+                                      >−</button>
+                                      <button
+                                        onClick={() => applyTargetStep(course.id, course.name, teamSelectedLocation, 1)}
+                                        style={{ width: 18, height: 20, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 4, cursor: 'pointer', fontSize: 12, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', flexShrink: 0, opacity: targetNoCandidates ? 0.5 : 1, pointerEvents: targetNoCandidates ? 'none' : 'auto' }}
+                                      >+</button>
+                                    </div>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      onClick={() => applyTargetStep(course.id, course.name, teamSelectedLocation, -1)}
+                                      style={{ width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '4px 0 0 4px', cursor: 'pointer', fontSize: 14, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', opacity: (targetCellVal === 0 || targetNoCandidates) ? 0.4 : 1, pointerEvents: (targetCellVal === 0 || targetNoCandidates) ? 'none' : 'auto' }}
+                                      onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
+                                      onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
+                                    >−</button>
+                                    <input
+                                      className="entry-input"
+                                      type="number"
+                                      min="0"
+                                      value={targetCellVal || ''}
+                                      placeholder="0"
+                                      onChange={e => applyTargetTyped(course.id, course.name, teamSelectedLocation, parseInt(e.target.value) || 0)}
+                                      readOnly={targetNoCandidates}
+                                      disabled={targetNoCandidates}
+                                      style={{ width: 44, borderRadius: 0, borderLeft: 'none', borderRight: 'none', textAlign: 'center', cursor: targetNoCandidates ? 'default' : undefined, background: targetNoCandidates ? 'var(--surface2)' : undefined }}
+                                    />
+                                    <button
+                                      onClick={() => applyTargetStep(course.id, course.name, teamSelectedLocation, 1)}
+                                      style={{ width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '0 4px 4px 0', cursor: 'pointer', fontSize: 14, color: '#166534', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', opacity: targetNoCandidates ? 0.5 : 1, pointerEvents: targetNoCandidates ? 'none' : 'auto' }}
+                                      onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
+                                      onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
+                                    >+</button>
+                                  </>
+                                )}
                               </div>
                               {targetNoCandidates && (
                                 <div style={{ fontSize: 9, color: 'var(--text3)', marginTop: 2, textAlign: 'center' }}>
@@ -1535,7 +1608,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                             // fall through to normal stepper rendering below
                           } else {
                             return (
-                              <td key={stage.name} style={{ textAlign: 'center' }}>
+                              <td key={stage.name} style={{ ...stageColMobileStyle, textAlign: 'center' }}>
                                 <span style={{ fontFamily: 'var(--mono)', fontSize: 12, fontWeight: 600, color: 'var(--text)' }}>
                                   {val || '-'}
                                 </span>
@@ -1604,53 +1677,74 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                             setActiveInquiryEdit(prev => (prev?.key === inquiryCellKey ? null : prev));
                           }
                         } : undefined;
+                        // Mobile: the fixed 64px stage column (stageColMobileStyle) has no
+                        // room for minus/input/plus side by side at any size that stays
+                        // usable, so the stepper stacks vertically instead — input on top,
+                        // both buttons in a row underneath — mirroring the same restructure
+                        // applied to the Target stepper above. Desktop keeps the original
+                        // horizontal minus-input-plus row untouched.
+                        const stepperInput = (
+                          <input
+                            className="entry-input"
+                            type="number"
+                            min="0"
+                            value={cellVal || ''}
+                            placeholder="0"
+                            onChange={e => handleTyped(e.target.value)}
+                            readOnly={inquiryLocked}
+                            disabled={inquiryLocked}
+                            style={isMobile
+                              ? { width: 30, fontSize: 11, padding: '5px 2px', borderRadius: 4, textAlign: 'center', cursor: inquiryLocked ? 'default' : undefined, background: inquiryLocked ? 'var(--surface2)' : undefined }
+                              : { width: 44, borderRadius: inquiryIncreaseOnly ? '4px 0 0 4px' : 0, borderLeft: inquiryIncreaseOnly ? undefined : 'none', borderRight: 'none', textAlign: 'center', cursor: inquiryLocked ? 'default' : undefined, background: inquiryLocked ? 'var(--surface2)' : undefined, opacity: inquiryIncreaseOnly ? 1 : undefined }
+                            }
+                          />
+                        );
+                        const minusButton = !inquiryIncreaseOnly && (
+                          <button
+                            onClick={handleMinus}
+                            style={isMobile
+                              ? { width: 18, height: 20, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 4, cursor: 'pointer', fontSize: 12, color: 'var(--text2)', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', flexShrink: 0, opacity: (cellVal === 0 || inactive || inquiryNoCandidates) ? 0.4 : 1, pointerEvents: (cellVal === 0 || inactive || inquiryNoCandidates) ? 'none' : 'auto' }
+                              : { width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '4px 0 0 4px', cursor: 'pointer', fontSize: 14, color: 'var(--text2)', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', opacity: (cellVal === 0 || inactive || inquiryNoCandidates) ? 0.4 : 1, pointerEvents: (cellVal === 0 || inactive || inquiryNoCandidates) ? 'none' : 'auto' }
+                            }
+                            onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
+                            onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
+                          >−</button>
+                        );
+                        const plusButton = (
+                          <button
+                            onClick={handlePlus}
+                            style={isMobile
+                              ? { width: 18, height: 20, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 4, cursor: 'pointer', fontSize: 12, color: 'var(--text2)', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', flexShrink: 0, opacity: (inactive || inquiryNoCandidates) ? 0.5 : 1, pointerEvents: (inactive || inquiryNoCandidates) ? 'none' : 'auto' }
+                              : { width: 24, height: 28, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '0 4px 4px 0', cursor: 'pointer', fontSize: 14, color: 'var(--text2)', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, userSelect: 'none', opacity: (inactive || inquiryNoCandidates) ? 0.5 : 1, pointerEvents: (inactive || inquiryNoCandidates) ? 'none' : 'auto' }
+                            }
+                            onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
+                            onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
+                          >+</button>
+                        );
                         return (
-                          <td key={stage.name}>
+                          <td key={stage.name} style={stageColMobileStyle}>
                             <div
-                              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                              style={isMobile
+                                ? { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }
+                                : { display: 'flex', alignItems: 'center', justifyContent: 'center' }
+                              }
                               onBlur={handleGroupBlur}
                             >
-                              {!inquiryIncreaseOnly && (
-                                <button
-                                  onClick={handleMinus}
-                                  style={{
-                                    width: 24, height: 28, background: 'var(--surface2)',
-                                    border: '1px solid var(--border)', borderRadius: '4px 0 0 4px',
-                                    cursor: 'pointer', fontSize: 14, color: 'var(--text2)',
-                                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                    lineHeight: 1, userSelect: 'none',
-                                    opacity: (cellVal === 0 || inactive || inquiryNoCandidates) ? 0.4 : 1,
-                                    pointerEvents: (cellVal === 0 || inactive || inquiryNoCandidates) ? 'none' : 'auto',
-                                  }}
-                                  onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
-                                  onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
-                                >−</button>
+                              {isMobile ? (
+                                <>
+                                  {stepperInput}
+                                  <div style={{ display: 'flex', gap: 2 }}>
+                                    {minusButton}
+                                    {plusButton}
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  {minusButton}
+                                  {stepperInput}
+                                  {plusButton}
+                                </>
                               )}
-                              <input
-                                className="entry-input"
-                                type="number"
-                                min="0"
-                                value={cellVal || ''}
-                                placeholder="0"
-                                onChange={e => handleTyped(e.target.value)}
-                                readOnly={inquiryLocked}
-                                disabled={inquiryLocked}
-                                style={{ width: 44, borderRadius: inquiryIncreaseOnly ? '4px 0 0 4px' : 0, borderLeft: inquiryIncreaseOnly ? undefined : 'none', borderRight: 'none', textAlign: 'center', cursor: inquiryLocked ? 'default' : undefined, background: inquiryLocked ? 'var(--surface2)' : undefined, opacity: inquiryIncreaseOnly ? 1 : undefined }}
-                              />
-                              <button
-                                onClick={handlePlus}
-                                style={{
-                                  width: 24, height: 28, background: 'var(--surface2)',
-                                  border: '1px solid var(--border)', borderRadius: '0 4px 4px 0',
-                                  cursor: 'pointer', fontSize: 14, color: 'var(--text2)',
-                                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                  lineHeight: 1, userSelect: 'none',
-                                  opacity: (inactive || inquiryNoCandidates) ? 0.5 : 1,
-                                  pointerEvents: (inactive || inquiryNoCandidates) ? 'none' : 'auto',
-                                }}
-                                onMouseEnter={e => { e.currentTarget.style.background = 'var(--border)'; }}
-                                onMouseLeave={e => { e.currentTarget.style.background = 'var(--surface2)'; }}
-                              >+</button>
                             </div>
                             {inquiryNoCandidates && (
                               <div style={{ fontSize: 9, color: 'var(--text3)', marginTop: 2, textAlign: 'center' }}>
@@ -1712,6 +1806,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                     </td>
                     {visibleStages.map(stage => {
                       const totalTdBase = {
+                        ...stageColMobileStyle,
                         background: 'var(--surface2)', borderTop: '2px solid var(--border2)',
                         fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 12,
                         textAlign: 'center',
@@ -1763,6 +1858,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                 </td>
                 {visibleStages.map(stage => {
                   const grandTdStyle = {
+                    ...stageColMobileStyle,
                     background: '#0f172a',
                     fontFamily: 'var(--mono)', fontWeight: 800, fontSize: 12,
                     color: 'white', textAlign: 'center',

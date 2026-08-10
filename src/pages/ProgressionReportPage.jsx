@@ -111,7 +111,7 @@ function toChartData(dates, valuesByStage) {
   });
 }
 
-function ProgressionChart({ title, data, chartStages, stages, containerRef }) {
+function ProgressionChart({ title, data, chartStages, stages, containerRef, isMobile }) {
   const [hiddenStages, setHiddenStages] = useState(() => new Set());
 
   const toggleStage = (name) => {
@@ -129,8 +129,16 @@ function ProgressionChart({ title, data, chartStages, stages, containerRef }) {
   // in. A fully custom content renderer is what actually bypasses that and renders
   // chartStages (already sorted by stage.order) in the order given — confirmed by
   // re-running the same harness with this approach and reading the resulting DOM order.
+  // On mobile the legend moves below the chart (a horizontal wrapping row) instead of
+  // beside it (a vertical column) — see the container layout below — so the <ul>/<li>
+  // layout direction and spacing follow isMobile too. Only layout/position changes here;
+  // chartStages is still rendered in the same stage.order sequence either way (the whole
+  // point of this custom renderer over Recharts' own <Legend>, per the comment above).
   const renderLegend = () => (
-    <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+    <ul style={isMobile
+      ? { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '4px 14px' }
+      : { listStyle: 'none', margin: 0, padding: 0 }
+    }>
       {chartStages.map(s => {
         const color = s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages);
         const isHidden = hiddenStages.has(s.name);
@@ -163,15 +171,38 @@ function ProgressionChart({ title, data, chartStages, stages, containerRef }) {
             left the plot+legend pair looking cramped on the left with dead space beyond
             them. A flex row with the chart at flex:1 and the legend as a fixed-width
             column immediately beside it fills the full card width predictably. */}
-        <div ref={containerRef} style={{ display: 'flex', gap: 16, alignItems: 'stretch', background: 'var(--surface)' }}>
-          <div style={{ flex: 1, minWidth: 0, height: 420 }}>
+        <div ref={containerRef} style={{
+          display: 'flex', flexDirection: isMobile ? 'column' : 'row',
+          gap: 16, alignItems: 'stretch', background: 'var(--surface)',
+        }}>
+          <div style={isMobile
+            // flex:1 (flex-basis:0 flex-grow:1) sizes this div along the CONTAINER's main
+            // axis — width in the row layout below, but height once the container switches
+            // to flexDirection:'column' on mobile. The container itself has no explicit
+            // height (auto, sized by its children), so flex-grow has nothing real to grow
+            // into and flex-basis:0 collapses this div to 0 height, hiding the chart
+            // entirely — the explicit height:420 alongside it does NOT override flex-basis
+            // on the main axis. Confirmed directly by reading this exact style object rather
+            // than assumed. Dropping flex:1 here (in favor of width:100% + a fixed
+            // flexShrink:0, since column-mode default flex-shrink:1 could otherwise still
+            // squash it if a sibling ever demanded more room) keeps height:420 as the real
+            // source of truth for this div's size on mobile, independent of the legend now
+            // stacked below it.
+            ? { width: '100%', height: 420, flexShrink: 0 }
+            : { flex: 1, minWidth: 0, height: 420 }
+          }>
             {/* initialDimension: verified in a test harness that ResponsiveContainer's
                 ResizeObserver-based measurement can stall well past its normal first-fire
                 delay when nested inside a flex item (unlike a plain block child) — this
                 gives it an immediate fallback size so the chart isn't blank while waiting,
                 and it still adopts the real measured width once that measurement lands. */}
             <ResponsiveContainer initialDimension={{ width: 520, height: 420 }}>
-              <LineChart data={data} margin={{ top: 8, right: 20, left: 20, bottom: 20 }}>
+              {/* Left space before the plot area = margin.left + YAxis's own reserved
+                  width (60 by default, even with the "Count" label sitting insideLeft
+                  rather than adding to it) — on mobile's already-narrow card width, that
+                  fixed ~80px was a proportionally large, mostly-empty gap. Tightened both
+                  independently on mobile only; desktop keeps the original values. */}
+              <LineChart data={data} margin={{ top: 8, right: 20, left: isMobile ? 0 : 20, bottom: 20 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                 <XAxis
                   dataKey="date"
@@ -180,6 +211,7 @@ function ProgressionChart({ title, data, chartStages, stages, containerRef }) {
                   label={{ value: 'Date', position: 'insideBottom', offset: -5, fill: 'var(--text3)', fontSize: 11 }}
                 />
                 <YAxis
+                  width={isMobile ? 36 : 60}
                   tick={{ fontSize: 10, fill: 'var(--text3)' }}
                   allowDecimals={false}
                   label={{ value: 'Count', angle: -90, position: 'insideLeft', fill: 'var(--text3)', fontSize: 11 }}
@@ -204,7 +236,10 @@ function ProgressionChart({ title, data, chartStages, stages, containerRef }) {
               </LineChart>
             </ResponsiveContainer>
           </div>
-          <div style={{ width: 160, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+          <div style={isMobile
+            ? { width: '100%', flexShrink: 0, display: 'flex', alignItems: 'center' }
+            : { width: 160, flexShrink: 0, display: 'flex', alignItems: 'center' }
+          }>
             {renderLegend()}
           </div>
         </div>
@@ -366,7 +401,14 @@ function renderProgressionTable(heading, dates, visibleStages, stages, seriesByS
           <table className="entry-table">
             <thead>
               <tr>
-                <th>Date</th>
+                {/* Same left+z-index footgun as EntryPage.jsx's own Program th: every other
+                    th in this row already gets position:sticky+top:0+z-index:3 from the
+                    .entry-table th class rule (vertical stickiness), so adding left:0 here
+                    without an explicit higher z-index would tie with those stage th's on
+                    horizontal scroll and let a later (rightward) one paint on top of this
+                    one once scrolled underneath — zIndex:4 breaks that tie, same value used
+                    for the same reason in EntryPage.jsx. */}
+                <th style={{ position: 'sticky', left: 0, background: 'var(--surface2)', zIndex: 4, boxShadow: '2px 0 4px rgba(0,0,0,0.08)' }}>Date</th>
                 {visibleStages.map(s => (
                   <th key={s.name} style={{ background: s.name === 'Target' ? '#166534' : stageColorByName(s.name, stages), color: '#fff' }}>
                     {formatStageName(s.name)}
@@ -377,7 +419,7 @@ function renderProgressionTable(heading, dates, visibleStages, stages, seriesByS
             <tbody>
               {dates.map((date, i) => (
                 <tr key={date}>
-                  <td>{date}</td>
+                  <td style={{ position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1, boxShadow: '2px 0 4px rgba(0,0,0,0.06)' }}>{date}</td>
                   {visibleStages.map(s => {
                     const { value, delta } = seriesByStage[s.name][i];
                     const display = value === null ? '-' : value;
@@ -1076,6 +1118,7 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
               chartStages={chartStages}
               stages={stages}
               containerRef={chartRef}
+              isMobile={isMobile}
             />
           </div>
         )}

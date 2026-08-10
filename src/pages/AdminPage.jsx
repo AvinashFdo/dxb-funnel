@@ -642,7 +642,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
           </button>
         </div>
         <div className="user-list">
-          {users.map(u => {
+          {[...users].sort((a, b) => a.name.localeCompare(b.name)).map(u => {
             const isMe      = u.email === appUser?.email;
             const isEditing = editEmail === u.email;
             const allCourseIds = [...new Set(Object.values(u.coursesByBranch || {}).flat())];
@@ -804,7 +804,13 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                 </div>
 
                 {/* Actions */}
-                <div className="user-card-actions" style={{ flexShrink: 0 }}>
+                {/* Mobile: 3 buttons (Edit/Disable/Remove) side by side was cramped on a
+                    narrow screen — stack them vertically instead, still anchored to the
+                    card's right edge via flexShrink:0 on this container. A 1-button card
+                    (Edit-only, the "You" row) renders identically either way since there's
+                    nothing to stack. Desktop keeps the original horizontal row (the class's
+                    own flex-direction default). */}
+                <div className="user-card-actions" style={{ flexShrink: 0, flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'flex-end' : 'center' }}>
                   {isEditing ? (
                     <>
                       <button className="btn btn-primary btn-sm" onClick={handleUpdate} disabled={activeBranches.length === 0}>Save</button>
