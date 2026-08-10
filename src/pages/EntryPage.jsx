@@ -71,7 +71,7 @@ function formatStageName(name) {
   );
 }
 
-export default function EntryPage({ appUser, intake, stages, refreshStages, courses, refreshCourses, targets, refreshTargets, viewMode, onViewModeChange, realRole, branches, teamSelectedLocation, onTeamLocationFilter }) {
+export default function EntryPage({ appUser, intake, stages, refreshStages, courses, refreshCourses, targets, refreshTargets, viewMode, onViewModeChange, realRole, branches, teamSelectedLocation, onTeamLocationFilter, personalSelectedLocation, onPersonalLocationFilter }) {
   const { month, year } = intake;
   const isMobile = useIsMobile();
   const [data, setData]         = useState({});
@@ -180,9 +180,11 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const [coursesWithDataPairs, setCoursesWithDataPairs] = useState(new Set());
   const [locationModalOpen, setLocationModalOpen]   = useState(false);
   // Personal view's own location switcher — only relevant/shown for a person with 2+
-  // locations (someone with 0 or 1 gets no switcher, see personalLocations below). Defaults
-  // to the viewer's first assigned location; no cross-session persistence is needed.
-  const [personalSelectedLocation, setPersonalSelectedLocation] = useState(() => (appUser?.branchIds || [])[0] || null);
+  // locations (someone with 0 or 1 gets no switcher, see personalLocations below). Shared
+  // with DashboardPage.jsx's My Dashboard (App.jsx state, personalSelectedLocation/
+  // onPersonalLocationFilter props) — same pattern as teamSelectedLocation above, so
+  // switching it here is reflected there too, and vice versa. App.jsx initializes it once to
+  // the viewer's first assigned location the first time appUser loads.
   const [personalLocationModalOpen, setPersonalLocationModalOpen] = useState(false);
   const dataRequestId = useRef(0);
 
@@ -1865,7 +1867,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
               {personalLocations.map(b => (
                 <button
                   key={b.id}
-                  onClick={() => { setPersonalSelectedLocation(b.id); setPersonalLocationModalOpen(false); }}
+                  onClick={() => { onPersonalLocationFilter(b.id); setPersonalLocationModalOpen(false); }}
                   style={{
                     display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                     width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,

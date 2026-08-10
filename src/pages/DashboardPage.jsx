@@ -384,16 +384,17 @@ function PillarPanel({ getStageMap, accessibleCourses, targets }) {
   );
 }
 
-export default function DashboardPage({ appUser, intake, stages, courses, targets, selectedCourseId, onCourseFilter, branches }) {
+export default function DashboardPage({ appUser, intake, stages, courses, targets, selectedCourseId, onCourseFilter, branches, personalSelectedLocation, onPersonalLocationFilter }) {
   const { month, year } = intake;
   const isMobile = useIsMobile();
   const [data, setData]       = useState(emptyData());
   const [loading, setLoading] = useState(true);
   const dataRequestId = useRef(0);
-  // Personal location switcher — same pattern as EntryPage.jsx's personal view: only
-  // relevant/shown for a non-admin with 2+ locations. Defaults to the viewer's first
-  // assigned location; no cross-session persistence is needed.
-  const [personalSelectedLocation, setPersonalSelectedLocation] = useState(() => (appUser?.branchIds || [])[0] || null);
+  // Personal location switcher — same pattern as EntryPage.jsx's personal view. Shared with
+  // EntryPage.jsx's My Entry (App.jsx state, personalSelectedLocation/onPersonalLocationFilter
+  // props) — same sharing pattern as teamSelectedLocation, so switching it here is reflected
+  // there too, and vice versa. App.jsx initializes it once to the viewer's first assigned
+  // location the first time appUser loads.
   const [personalLocationModalOpen, setPersonalLocationModalOpen] = useState(false);
   const [locationCourseIds, setLocationCourseIds] = useState(null);
 
@@ -671,7 +672,7 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
               {personalLocations.map(b => (
                 <button
                   key={b.id}
-                  onClick={() => { setPersonalSelectedLocation(b.id); setPersonalLocationModalOpen(false); }}
+                  onClick={() => { onPersonalLocationFilter(b.id); setPersonalLocationModalOpen(false); }}
                   style={{
                     display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                     width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8,

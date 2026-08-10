@@ -65,6 +65,14 @@ function App() {
   const [teamSelectedEmail, setTeamSelectedEmail] = useState(null);
   const [teamSelectedPillar, setTeamSelectedPillar] = useState(null);
   const [teamSelectedLocation, setTeamSelectedLocation] = useState(null);
+  // Shared across EntryPage.jsx's My Entry and DashboardPage.jsx's My Dashboard, same pattern
+  // as teamSelectedLocation above — but unlike that one (which defaults to null = "All
+  // Locations", a constant with no dependency on appUser), this one defaults to the viewer's
+  // OWN first assigned location, so it can't be a plain useState initializer here the way it
+  // was in each page's own page-local state (those relied on appUser already being guaranteed
+  // non-null by the time EntryPage/DashboardPage ever mount). Starts null; the effect below
+  // sets the real default exactly once, the first time appUser becomes available.
+  const [personalSelectedLocation, setPersonalSelectedLocation] = useState(null);
   const [viewMode, setViewMode] = useState('default');
   // "Latest request wins" guard for fetchTargets, same requestId ref-counter pattern used
   // elsewhere (EntryPage.jsx's getTeamData/getCourseBranches fetches) — see fetchTargets below
@@ -162,6 +170,17 @@ function App() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, [currentPage]);
+
+  // ── Initialize personalSelectedLocation once appUser is loaded ────────────
+  // Same "compute the default once, then leave it alone" behavior the old page-local
+  // useState(() => (appUser?.branchIds || [])[0] || null) lazy initializers had — the
+  // functional setState form checks prev first so this is a no-op on every later re-run
+  // (e.g. after refreshAppUser() gives a new appUser object), never overriding a location
+  // the person already explicitly picked via the switcher.
+  useEffect(() => {
+    if (!appUser) return;
+    setPersonalSelectedLocation(prev => prev !== null ? prev : ((appUser.branchIds || [])[0] || null));
+  }, [appUser]);
 
   // ── Fetch stages from API once appUser is loaded ─────────────────────────
   useEffect(() => {
@@ -334,14 +353,14 @@ function App() {
 
   const page = (() => {
     switch (currentPage) {
-      case 'dashboard': return <DashboardPage appUser={effectiveUser} intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} branches={branches} />;
+      case 'dashboard': return <DashboardPage appUser={effectiveUser} intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} branches={branches} personalSelectedLocation={personalSelectedLocation} onPersonalLocationFilter={setPersonalSelectedLocation} />;
       case 'team':      return <TeamPage      intake={intake} stages={stages} courses={courses} targets={targets} branches={branches} refreshTargets={() => fetchTargets(year, month)} teamSelectedCourseId={teamSelectedCourseId} onTeamCourseFilter={setTeamSelectedCourseId} teamSelectedEmail={teamSelectedEmail} onTeamMemberFilter={(email) => { setTeamSelectedEmail(email); setTeamSelectedCourseId(null); setTeamSelectedPillar(null); setTeamSelectedLocation(null); }} teamSelectedPillar={teamSelectedPillar} onTeamPillarFilter={setTeamSelectedPillar} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
       case 'progression': return <ProgressionReportPage appUser={appUser} courses={courses} stages={stages} targets={targets} branches={branches} intake={intake} />;
       case 'admin':
         return (appUser.role === 'admin' || appUser.role === 'manager')
           ? <AdminPage appUser={appUser} courses={courses} refreshAppUser={refreshAppUser} />
-          : <EntryPage appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={handleViewModeChange} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
-      default:          return <EntryPage     appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={handleViewModeChange} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
+          : <EntryPage appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={handleViewModeChange} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} personalSelectedLocation={personalSelectedLocation} onPersonalLocationFilter={setPersonalSelectedLocation} />;
+      default:          return <EntryPage     appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={handleViewModeChange} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} personalSelectedLocation={personalSelectedLocation} onPersonalLocationFilter={setPersonalSelectedLocation} />;
     }
   })();
 
