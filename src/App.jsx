@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from 'react';
+﻿import { useState, useEffect, useRef } from 'react';
 import { useMsal, useIsAuthenticated, MsalProvider } from '@azure/msal-react';
 import { InteractionStatus, PublicClientApplication } from '@azure/msal-browser';
 import { msalConfig } from './auth/authConfig';
@@ -66,6 +66,10 @@ function App() {
   const [teamSelectedPillar, setTeamSelectedPillar] = useState(null);
   const [teamSelectedLocation, setTeamSelectedLocation] = useState(null);
   const [viewMode, setViewMode] = useState('default');
+  // "Latest request wins" guard for fetchTargets, same requestId ref-counter pattern used
+  // elsewhere (EntryPage.jsx's getTeamData/getCourseBranches fetches) — see fetchTargets below
+  // for why this one specifically needed it.
+  const targetsRequestId = useRef(0);
 
   // Toggling My User View OFF while sitting on the 'dashboard' sub-tab leaves currentPage
   // pointing at a tab that no longer exists in admin/manager's top-level nav (SubBar.jsx
@@ -179,10 +183,31 @@ function App() {
       .catch(() => setCourses([]));
   };
 
+  // Unlike fetchCourses/getBranches/getStages above, this one genuinely needed request-
+  // staleness protection: it's the only fetch keyed on [appUser, year, month] below, and
+  // year/month themselves change asynchronously shortly after login (see the current-intake
+  // setting effect above) — so on a typical page load, fetchTargets fires ONCE immediately
+  // with the default year/month state, then AGAIN once getSetting('current-intake') resolves
+  // and calls setYear/setMonth with the real intake. Both requests are in flight at once; with
+  // no staleness guard, whichever response happened to ARRIVE last won via a plain setTargets
+  // call, regardless of which one was actually requested last — so if the stale
+  // default-intake request (often querying an intake with little/no target data) resolved
+  // after the correct one, it silently overwrote good data with an empty/wrong array. This
+  // reproduced the reported bug exactly: real users seeing Target show "-" after a refresh,
+  // inconsistently, because it depended on network timing, not anything wrong with
+  // EntryPage.jsx/TeamPage.jsx's own rendering — both read this same shared targets state, so
+  // a bad value here corrupted both pages identically and simultaneously, as reported.
   const fetchTargets = (y, m) => {
+    const requestId = ++targetsRequestId.current;
     getTargets(y, m)
-      .then(res => setTargets(res || []))
-      .catch(() => setTargets([]));
+      .then(res => {
+        if (requestId !== targetsRequestId.current) return; // superseded by a newer fetch
+        setTargets(res || []);
+      })
+      .catch(() => {
+        if (requestId !== targetsRequestId.current) return;
+        setTargets([]);
+      });
   };
 
   // appUser is fetched once at login and never re-fetched afterwards. If an admin/manager
