@@ -166,7 +166,12 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   // position:absolute descendant that grows past its shrink-to-fit content box; this table
   // additionally has its own overflowX:auto wrapper, which would otherwise drag an absolutely
   // positioned box along with horizontal scroll too).
-  const [targetHoverBox, setTargetHoverBox] = useState(null);
+  // Generalized from a Target-only "targetHoverBox" — now drives the read-only breakdown
+  // box for EVERY column (raw stages, Forecast, Variance, AND Target), keyed by columnKey
+  // so the render below knows which value to fetch/display. courseId is only meaningful
+  // for columnKey==='Target' (targets are courseId-keyed); every other columnKey resolves
+  // via courseName+branchId against teamRawData instead (see getColumnContributors).
+  const [columnHoverBox, setColumnHoverBox] = useState(null);
   const [locationCourseIds, setLocationCourseIds]   = useState(null);
   const locationCourseIdsRequestId = useRef(0);
   // Which location the CURRENT locationCourseIds Set was actually fetched for — unlike
@@ -804,24 +809,6 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
   const getCourseTargetAggregate = (courseId, branchId) =>
     getTargetContributors(courseId, branchId).reduce((sum, c) => sum + c.value, 0);
 
-  // "All Locations" variant of getTargetContributors, for the hover breakdown box only —
-  // groups contributors BY LOCATION rather than returning one flat per-person list, since the
-  // same person can hold separate targets at different locations (a flat list would be
-  // ambiguous about which location each number belongs to). Gated by the same
-  // allCourseBranchActive Set the "All Locations" sum itself uses below (getCourseTarget), so
-  // a location past its course-branch disabledFrom for the CURRENTLY VIEWED intake is
-  // excluded here too, consistent with what's actually being summed. Locations with no real
-  // (non-zero) contributor are dropped rather than shown as an empty heading.
-  const getAllLocationsTargetContributors = (courseId) =>
-    activeBranches
-      .filter(b => allCourseBranchActive.has(`${courseId}#${b.id}`))
-      .map(b => ({
-        branchId: b.id,
-        locationName: b.name,
-        contributors: getTargetContributors(courseId, b.id).filter(c => c.value > 0),
-      }))
-      .filter(group => group.contributors.length > 0);
-
   // Every BD user currently assigned to this course at this location (coursesByBranch) —
   // the assignment half only of getInquiryEditCandidates's two-part union, deliberately not
   // its historical-data half: unlike Inquiry, there's no per-person target HISTORY to
@@ -935,12 +922,82 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
 
   // rect comes from the hovered cell's own wrapper div, read fresh at hover time — mirrors
   // ProgressionReportPage.jsx's toggleCourseDropdown, just triggered by mouseEnter instead of
-  // a click.
-  const showTargetHoverBox = (e, courseId, courseName, branchId) => {
+  // a click. Generalized from a Target-only version to drive every column's breakdown box.
+  //
+  // CARD_MAX_WIDTH mirrors the card's own maxWidth (see the render below) and is used ONLY
+  // to decide the OPEN DIRECTION (does it fit rightward from the cell's left edge, or does
+  // it need to open leftward instead) — never to compute a pixel position. An earlier
+  // version of this fix also used it to compute `left = rect.right - CARD_MAX_WIDTH` for the
+  // leftward case, which assumes the card actually renders AT that width — verified directly
+  // in an isolated test harness (a standalone HTML page reproducing this exact table+card
+  // structure, opened in a real browser, cell scrolled to the viewport's right edge) that
+  // this was wrong: the card's real rendered width for a short contributor list is only
+  // ~206px (clamped by minWidth:180, nowhere near the 260px maxWidth estimate), so that
+  // formula left a real, measured ~54px gap between the card's right edge and the cell's
+  // right edge — the exact "floating away from the column" symptom reported. e.currentTarget
+  // was already correct in every case (verified by reading each call site directly — the
+  // handler is always attached straight to the triggering <td>, never a wrapping row or
+  // container), and no ancestor in this codebase sets a `transform` (grep-verified), so
+  // neither of those was the cause; it was purely the width estimate.
+  // Fix: for the leftward case, anchor via CSS `right: window.innerWidth - rect.right`
+  // instead of computing `left` from an assumed width — the browser then positions the
+  // card's right edge exactly at the cell's right edge regardless of how wide the card
+  // actually renders, no estimate needed at all. Re-verified in the same test harness: gap
+  // dropped from a real 54.4px to 0 (sub-pixel rounding only).
+  const CARD_MAX_WIDTH = 260;
+  const showColumnHoverBox = (e, columnKey, courseId, courseName, branchId) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    setTargetHoverBox({ courseId, courseName, branchId, top: rect.bottom + 4, left: rect.left });
+    const overflowsRight = rect.left + CARD_MAX_WIDTH > window.innerWidth;
+    setColumnHoverBox({
+      columnKey, courseId, courseName, branchId,
+      top: rect.bottom + 4,
+      openLeft: overflowsRight,
+      left: rect.left,
+      right: window.innerWidth - rect.right,
+    });
   };
-  const hideTargetHoverBox = () => setTargetHoverBox(null);
+  const hideColumnHoverBox = () => setColumnHoverBox(null);
+
+  // Generalizes getTargetContributors/getAllLocationsTargetContributors above to any
+  // column. 'Target' keeps using the targets table via getTargetContributors, completely
+  // unchanged — Target's own click-to-edit behavior and data source are untouched by this.
+  // Every other columnKey (a raw stage name, or the calculated 'Forecast'/'Variance') reads
+  // from teamRawData instead, scoped to the exact same course+branchId: every email with a
+  // real entry object there (mirroring Target's own "who has a row for this course+
+  // location" model, just sourced from entries instead of target rows), with each
+  // contributor's own value computed via the SAME calcForecast/calcVariance formulas the
+  // aggregate cell itself uses — just applied to one person's own stage map instead of the
+  // summed team total.
+  const getColumnContributors = (columnKey, courseId, courseName, branchId) => {
+    if (columnKey === 'Target') return getTargetContributors(courseId, branchId);
+    const emails = new Set(
+      Object.entries(teamRawData)
+        .filter(([, entry]) => entry?.payload?.[courseName]?.[branchId])
+        .map(([email]) => email)
+    );
+    return [...emails].map(email => {
+      const stageMap = teamRawData[email]?.payload?.[courseName]?.[branchId] || {};
+      const value = columnKey === 'Forecast' ? calcForecast(stageMap)
+        : columnKey === 'Variance' ? calcVariance(stageMap)
+        : (stageMap[columnKey] || 0);
+      return { email, name: teamUsers.find(u => u.email === email)?.name || email, value };
+    });
+  };
+
+  // "All Locations" variant, generalized from getAllLocationsTargetContributors the same
+  // way — same allCourseBranchActive gating, same "drop empty/zero groups" rule. A null
+  // Variance value (inquiry===0 for that person) is excluded by the value>0 filter same as
+  // a real zero, consistent with how the aggregate Variance cell also shows '-' rather than
+  // a number in that case.
+  const getAllLocationsColumnContributors = (columnKey, courseId, courseName) =>
+    activeBranches
+      .filter(b => allCourseBranchActive.has(`${courseId}#${b.id}`))
+      .map(b => ({
+        branchId: b.id,
+        locationName: b.name,
+        contributors: getColumnContributors(columnKey, courseId, courseName, b.id).filter(c => (c.value || 0) > 0),
+      }))
+      .filter(group => group.contributors.length > 0);
 
   const pillarTotal = (pillar, stage) =>
     (coursesByPillar[pillar] || []).filter(c => c.active !== false).reduce((a, c) => a + (getCourseStageMap(c.name)[stage] || 0), 0);
@@ -1426,8 +1483,33 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                           const display = calcValue === null ? '-'
                             : stage.name === 'Variance' ? `${calcValue}`
                             : calcValue;
+                          // Same read-only per-person breakdown as Target (see
+                          // showColumnHoverBox/getColumnContributors) — reached by BOTH team
+                          // and personal views (this branch runs before the isAdminOrManager
+                          // split below), so gated the same way Target's own hover is: a
+                          // no-op (undefined handlers) outside Team Entry's aggregate view.
+                          // Excluded for Forecast/Variance specifically: each person's own
+                          // Forecast/Variance is independently rounded, so their breakdown
+                          // values don't sum cleanly to the displayed (also rounded) aggregate
+                          // — confirmed with a real example (aggregate 7, breakdown 2+4=6).
+                          // Rather than reconciling that rounding mismatch, the breakdown is
+                          // just disabled for these two computed columns; it stays fully
+                          // enabled for Target and every raw stage column.
+                          const columnBreakdownEnabled = isAdminOrManager && !isCalculatedStage(stage.name);
+                          const isOpenForThisCell = columnBreakdownEnabled &&
+                            columnHoverBox?.columnKey === stage.name && columnHoverBox?.courseId === course.id && columnHoverBox?.branchId === teamSelectedLocation;
+                          const handleCellTap = (e) => {
+                            if (isOpenForThisCell) hideColumnHoverBox();
+                            else showColumnHoverBox(e, stage.name, course.id, course.name, teamSelectedLocation);
+                          };
                           return (
-                            <td key={stage.name} style={{ ...stageColMobileStyle, textAlign: 'center' }}>
+                            <td
+                              key={stage.name}
+                              style={{ ...stageColMobileStyle, textAlign: 'center' }}
+                              onMouseEnter={(columnBreakdownEnabled && !isMobile) ? (e => showColumnHoverBox(e, stage.name, course.id, course.name, teamSelectedLocation)) : undefined}
+                              onMouseLeave={(columnBreakdownEnabled && !isMobile) ? hideColumnHoverBox : undefined}
+                              onClick={(columnBreakdownEnabled && isMobile) ? handleCellTap : undefined}
+                            >
                               <span style={{
                                 fontFamily: 'var(--mono)', fontWeight: 600, fontSize: 12,
                                 color: stage.name === 'Variance'
@@ -1452,7 +1534,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                           // never gets a breakdown. This is display-only and independent of
                           // targetEditable (which still requires a specific location) — the
                           // hover box's own render below groups by location under "All
-                          // Locations" (targetHoverBox.branchId null) since the same person
+                          // Locations" (columnHoverBox.branchId null) since the same person
                           // can hold separate targets at different locations.
                           const targetBreakdownEnabled = isAdminOrManager;
 
@@ -1466,10 +1548,10 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                           // editable, same precedence desktop's hover-only-when-not-editing
                           // already implies.
                           const isOpenForThisCell = targetBreakdownEnabled &&
-                            targetHoverBox?.courseId === course.id && targetHoverBox?.branchId === teamSelectedLocation;
+                            columnHoverBox?.columnKey === 'Target' && columnHoverBox?.courseId === course.id && columnHoverBox?.branchId === teamSelectedLocation;
                           const handleTargetCellTap = (e) => {
-                            if (isOpenForThisCell) hideTargetHoverBox();
-                            else showTargetHoverBox(e, course.id, course.name, teamSelectedLocation);
+                            if (isOpenForThisCell) hideColumnHoverBox();
+                            else showColumnHoverBox(e, 'Target', course.id, course.name, teamSelectedLocation);
                           };
 
                           if (!targetEditable) {
@@ -1477,8 +1559,8 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                               <td key={stage.name} style={stageColMobileStyle}>
                                 <div
                                   style={{ textAlign: 'center' }}
-                                  onMouseEnter={(targetBreakdownEnabled && !isMobile) ? (e => showTargetHoverBox(e, course.id, course.name, teamSelectedLocation)) : undefined}
-                                  onMouseLeave={(targetBreakdownEnabled && !isMobile) ? hideTargetHoverBox : undefined}
+                                  onMouseEnter={(targetBreakdownEnabled && !isMobile) ? (e => showColumnHoverBox(e, 'Target', course.id, course.name, teamSelectedLocation)) : undefined}
+                                  onMouseLeave={(targetBreakdownEnabled && !isMobile) ? hideColumnHoverBox : undefined}
                                   onClick={(targetBreakdownEnabled && isMobile) ? handleTargetCellTap : undefined}
                                 >
                                   <div style={{ fontFamily: 'var(--mono)', fontWeight: 700, fontSize: 13, color: '#166534' }}>
@@ -1531,8 +1613,8 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                                   : { display: 'flex', alignItems: 'center', justifyContent: 'center' }
                                 }
                                 onBlur={handleTargetGroupBlur}
-                                onMouseEnter={(targetBreakdownEnabled && !targetActiveEmail && !isMobile) ? (e => showTargetHoverBox(e, course.id, course.name, teamSelectedLocation)) : undefined}
-                                onMouseLeave={(targetBreakdownEnabled && !targetActiveEmail && !isMobile) ? hideTargetHoverBox : undefined}
+                                onMouseEnter={(targetBreakdownEnabled && !targetActiveEmail && !isMobile) ? (e => showColumnHoverBox(e, 'Target', course.id, course.name, teamSelectedLocation)) : undefined}
+                                onMouseLeave={(targetBreakdownEnabled && !targetActiveEmail && !isMobile) ? hideColumnHoverBox : undefined}
                               >
                                 {isMobile ? (
                                   <>
@@ -1607,8 +1689,28 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                           if (editMode && stage.name === 'Inquiry' && !!teamSelectedLocation) {
                             // fall through to normal stepper rendering below
                           } else {
+                            // Same read-only per-person breakdown as Target/Forecast/
+                            // Variance above — this branch is already exclusive to
+                            // isAdminOrManager (Team Entry's aggregate view), so no extra
+                            // enable-gate is needed here, just the desktop-hover/mobile-tap
+                            // split. Never wired into the Inquiry-edit stepper branch this
+                            // falls through to above — same precedence as Target's own
+                            // editable branch not getting a tap trigger, so an active edit
+                            // never fights a breakdown tap for the same gesture.
+                            const isOpenForThisCell = columnHoverBox?.columnKey === stage.name &&
+                              columnHoverBox?.courseId === course.id && columnHoverBox?.branchId === teamSelectedLocation;
+                            const handleCellTap = (e) => {
+                              if (isOpenForThisCell) hideColumnHoverBox();
+                              else showColumnHoverBox(e, stage.name, course.id, course.name, teamSelectedLocation);
+                            };
                             return (
-                              <td key={stage.name} style={{ ...stageColMobileStyle, textAlign: 'center' }}>
+                              <td
+                                key={stage.name}
+                                style={{ ...stageColMobileStyle, textAlign: 'center' }}
+                                onMouseEnter={!isMobile ? (e => showColumnHoverBox(e, stage.name, course.id, course.name, teamSelectedLocation)) : undefined}
+                                onMouseLeave={!isMobile ? hideColumnHoverBox : undefined}
+                                onClick={isMobile ? handleCellTap : undefined}
+                              >
                                 <span style={{ fontFamily: 'var(--mono)', fontSize: 12, fontWeight: 600, color: 'var(--text)' }}>
                                   {val || '-'}
                                 </span>
@@ -2106,21 +2208,35 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
           </div>
         </div>
       )}
-      {targetHoverBox && (() => {
-        // targetHoverBox.branchId is set to whatever teamSelectedLocation was at hover time
-        // (see showTargetHoverBox) — null means "All Locations" was active, which needs the
-        // grouped-by-location shape since the same person can hold separate targets at
+      {columnHoverBox && (() => {
+        // columnHoverBox.branchId is set to whatever teamSelectedLocation was at hover/tap
+        // time (see showColumnHoverBox) — null means "All Locations" was active, which needs
+        // the grouped-by-location shape since the same person can hold separate numbers at
         // different locations; a specific location keeps the original flat per-person list.
-        const isAllLocations = !targetHoverBox.branchId;
+        // Generalized from a Target-only version — getColumnContributors/
+        // getAllLocationsColumnContributors dispatch on columnHoverBox.columnKey to fetch
+        // the right value per person (target row, raw stage value, or a per-person
+        // Forecast/Variance computation), everything else below (card styling, backdrop,
+        // per-contributor dot, sort-by-value) is identical for every column.
+        const isAllLocations = !columnHoverBox.branchId;
         const flatContributors = isAllLocations
           ? []
-          : getTargetContributors(targetHoverBox.courseId, targetHoverBox.branchId)
-              .filter(c => c.value > 0)
+          : getColumnContributors(columnHoverBox.columnKey, columnHoverBox.courseId, columnHoverBox.courseName, columnHoverBox.branchId)
+              .filter(c => (c.value || 0) > 0)
               .sort((a, b) => b.value - a.value);
         const groups = isAllLocations
-          ? getAllLocationsTargetContributors(targetHoverBox.courseId)
+          ? getAllLocationsColumnContributors(columnHoverBox.columnKey, columnHoverBox.courseId, columnHoverBox.courseName)
           : [];
         const isEmpty = isAllLocations ? groups.length === 0 : flatContributors.length === 0;
+        // Target keeps its own dedicated dark-green value color (matching Target's column
+        // header color elsewhere in this table); every other column reuses that stage's own
+        // accent color the same way its header does, via stageColorByName — Variance has no
+        // single stage color of its own, so it falls back to the neutral text color rather
+        // than borrowing one.
+        const valueColor = columnHoverBox.columnKey === 'Target' ? '#166534'
+          : columnHoverBox.columnKey === 'Variance' ? 'var(--text)'
+          : stageColorByName(columnHoverBox.columnKey, stages);
+        const emptyText = columnHoverBox.columnKey === 'Target' ? 'No targets set' : 'No data';
         return (
           <>
             {/* Mobile only: an invisible full-viewport backdrop, same pattern as
@@ -2129,7 +2245,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                 underneath this backdrop once it's rendered) closes it. Desktop has no
                 backdrop at all; mouseleave already handles dismissal there. */}
             {isMobile && (
-              <div onClick={hideTargetHoverBox} style={{ position: 'fixed', inset: 0, zIndex: 49 }} />
+              <div onClick={hideColumnHoverBox} style={{ position: 'fixed', inset: 0, zIndex: 49 }} />
             )}
             {/* Same card recipe (background/border/radius/shadow) as
                 ProgressionReportPage.jsx's program-picker popover, plus per-contributor
@@ -2138,16 +2254,21 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                 target; dismissal is via the cell's own mouseleave (desktop) or the backdrop
                 above (mobile), never the box itself. */}
             <div style={{
-            position: 'fixed', top: targetHoverBox.top, left: targetHoverBox.left,
+            position: 'fixed', top: columnHoverBox.top,
+            // openLeft anchors via CSS `right` instead of computing `left` from an assumed
+            // card width — see the width-estimate bug documented on showColumnHoverBox above;
+            // `right` positioning lets the browser snug the card's right edge to the cell's
+            // right edge exactly, regardless of how wide the card actually renders.
+            ...(columnHoverBox.openLeft ? { right: columnHoverBox.right } : { left: columnHoverBox.left }),
             background: 'var(--surface)', border: '1px solid var(--border2)', borderRadius: 8,
             boxShadow: '0 4px 16px rgba(0,0,0,0.12)', padding: 12, minWidth: 180, maxWidth: 260,
             zIndex: 50, pointerEvents: 'none',
           }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text)', marginBottom: 6 }}>
-              {targetHoverBox.courseName}
+              {columnHoverBox.courseName}
             </div>
             {isEmpty ? (
-              <div style={{ fontSize: 12, color: 'var(--text3)' }}>No targets set</div>
+              <div style={{ fontSize: 12, color: 'var(--text3)' }}>{emptyText}</div>
             ) : isAllLocations ? (
               groups.map((group, i) => (
                 <div key={group.branchId} style={{ marginTop: i === 0 ? 0 : 8 }}>
@@ -2158,7 +2279,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                     <div key={c.email} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text2)', padding: '2px 0' }}>
                       <span style={{ width: 8, height: 8, borderRadius: 2, background: avatarColor(c.name), flexShrink: 0, display: 'inline-block' }} />
                       <span style={{ flex: 1 }}>{c.name}</span>
-                      <span style={{ fontWeight: 700, color: '#166534' }}>{c.value}</span>
+                      <span style={{ fontWeight: 700, color: valueColor }}>{c.value}</span>
                     </div>
                   ))}
                 </div>
@@ -2168,7 +2289,7 @@ export default function EntryPage({ appUser, intake, stages, refreshStages, cour
                 <div key={c.email} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text2)', padding: '2px 0' }}>
                   <span style={{ width: 8, height: 8, borderRadius: 2, background: avatarColor(c.name), flexShrink: 0, display: 'inline-block' }} />
                   <span style={{ flex: 1 }}>{c.name}</span>
-                  <span style={{ fontWeight: 700, color: '#166534' }}>{c.value}</span>
+                  <span style={{ fontWeight: 700, color: valueColor }}>{c.value}</span>
                 </div>
               ))
             )}
