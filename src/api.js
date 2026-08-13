@@ -144,3 +144,12 @@ export const getSnapshots = ({ email, startDate, endDate, intake } = {}) => {
   if (intake)    params.push(`intake=${encodeURIComponent(intake)}`);
   return api.get(`/snapshots${params.length ? `?${params.join('&')}` : ''}`).then(r => r.data);
 };
+
+// ── Weekly Progression Report ───────────────────────────────────────────────
+
+// Manual-trigger for AdminPage's "Send Now" button — calls the same
+// sendWeeklyComparisonReport() the eventual EventBridge schedule will call, via the
+// dev-testing-tooling endpoint built in Step 4. Sends a REAL email immediately, no
+// preview/confirmation step (that decision was made earlier in this feature).
+export const sendWeeklyReport = () =>
+  api.post('/admin/send-weekly-report').then(r => r.data);

@@ -1,6 +1,6 @@
 ﻿import { useState, useEffect, useRef } from 'react';
 import { PILLAR_LIST, PILLAR_COLORS } from '../constants';
-import { getUsers, addUser, updateUser, deleteUser, getSetting, putSetting, getBranches, addBranch, updateBranch, deleteBranch, getCourseBranches, setCourseBranch } from '../api';
+import { getUsers, addUser, updateUser, deleteUser, getSetting, putSetting, getBranches, addBranch, updateBranch, deleteBranch, getCourseBranches, setCourseBranch, sendWeeklyReport } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
 const AVATAR_PALETTE = ['#0C4A6E', '#2E6FA3', '#C2622D', '#3A7D5B', '#7C3AED', '#BE185D'];
@@ -149,6 +149,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
   const [remindersLoading, setRemindersLoading] = useState(true);
   const [currentIntake, setCurrentIntake] = useState({ month: 'Jun', year: new Date().getFullYear() });
   const [intakeSettingLoading, setIntakeSettingLoading] = useState(true);
+  const [weeklyReportSending, setWeeklyReportSending] = useState(false);
   const [branches, setBranches]             = useState([]);
   const [branchesLoading, setBranchesLoading] = useState(true);
   const [showAddBranch, setShowAddBranch]   = useState(false);
@@ -304,6 +305,26 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
       flash('success', `Current intake set to ${month} ${year}`);
     } catch {
       flash('error', 'Failed to update current intake');
+    }
+  };
+
+  // Sends immediately, no preview/confirmation step (decided earlier in this feature) — this
+  // hits the real POST /admin/send-weekly-report endpoint and sends a real email to whatever
+  // is currently in WEEKLY_REPORT_RECIPIENTS (still the Step 3 test address).
+  const handleSendWeeklyReport = async () => {
+    setWeeklyReportSending(true);
+    try {
+      const res = await sendWeeklyReport();
+      if (res?.success === false) {
+        flash('error', res.error || 'Failed to send weekly report');
+      } else {
+        const recipientCount = res?.recipients?.length ?? 0;
+        flash('success', `Sent to ${recipientCount} recipient(s), ${res?.attachments ?? 0} attachment(s)`);
+      }
+    } catch {
+      flash('error', 'Failed to send weekly report');
+    } finally {
+      setWeeklyReportSending(false);
     }
   };
 
@@ -630,6 +651,26 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                 </select>
               </div>
             )}
+          </div>
+
+          <hr className="divider" />
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)', marginBottom: 2 }}>
+                Weekly Progression Report
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text2)' }}>
+                Manually send the weekly funnel comparison report (Last Friday vs. This Thursday) to the configured recipients
+              </div>
+            </div>
+            <button
+              className="btn btn-primary"
+              disabled={weeklyReportSending}
+              onClick={handleSendWeeklyReport}
+            >
+              {weeklyReportSending ? (<><span className="spin">⟳</span> Sending…</>) : 'Send Now'}
+            </button>
           </div>
         </div>
 

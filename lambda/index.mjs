@@ -6,6 +6,7 @@ import {
   DeleteCommand,
   ScanCommand,
 } from '@aws-sdk/lib-dynamodb';
+import { generateWeeklyComparisonPdf } from './weeklyReportPdf.mjs';
 
 const client = new DynamoDBClient({});
 const ddb    = DynamoDBDocumentClient.from(client);
@@ -23,6 +24,14 @@ const MAIL_SENDER        = process.env.MAIL_SENDER;
 const AZURE_TENANT_ID    = process.env.AZURE_TENANT_ID;
 const AZURE_CLIENT_ID    = process.env.AZURE_CLIENT_ID;
 const AZURE_CLIENT_SECRET = process.env.AZURE_CLIENT_SECRET;
+
+// TEMPORARY test recipient for the Weekly Progression Report (Step 3) — swap in the real
+// Chairman/CEO/BD Manager addresses once the report's actual output has been confirmed
+// correct against real dev data. Deliberately a small literal array here (not an env var)
+// per this step's own design choice, so it's trivially easy to find and edit without a
+// Lambda console/env-var change — see CLAUDE.md flag/TODO this before Step 4 (the
+// EventBridge schedule) ships anywhere near production.
+const WEEKLY_REPORT_RECIPIENTS = ['tech2@nexteducationgroup.com'];
 
 const headers = {
   'Content-Type': 'application/json',
@@ -63,6 +72,15 @@ export const handler = async (event) => {
       return await captureSnapshots();
     } catch (e) {
       console.error('captureSnapshots failed:', e);
+      return { success: false, error: e.message };
+    }
+  }
+
+  if (event.task === 'sendWeeklyReport') {
+    try {
+      return await sendWeeklyComparisonReport();
+    } catch (e) {
+      console.error('sendWeeklyComparisonReport failed:', e);
       return { success: false, error: e.message };
     }
   }
@@ -180,6 +198,72 @@ export const handler = async (event) => {
     if (path === '/snapshots') {
       const { email, startDate, endDate, intake } = event.queryStringParameters || {};
       if (method === 'GET') return await getSnapshots(email, startDate, endDate, intake);
+    }
+
+    // ── Admin / dev-testing tooling ──────────────────────────────────────────────
+    // TEMPORARY, DEV-TESTING-ONLY: lets an admin manually backfill a funnel-snapshots row for
+    // an arbitrary past date (the real capture path only ever runs for "today", via the
+    // EventBridge-triggered task above). Added solely to seed real snapshot data in dev for
+    // the new Weekly Progression Report's aggregation logic, which needs snapshots on two
+    // specific dates (last Friday, this Thursday) that don't naturally exist yet. No auth/role
+    // check — matches this file's existing convention (no endpoint here does its own
+    // auth/role gating; the frontend is the only access-control layer today). REMOVE this
+    // endpoint (or gate it behind an explicit admin-only check) before treating it as
+    // permanent surface area — it lets anyone with the API URL rewrite snapshot history for
+    // any date, which is fine for a dev backfill tool but not something prod should carry
+    // indefinitely.
+    if (path === '/admin/capture-snapshot-for-date') {
+      if (method === 'POST') {
+        const { date } = JSON.parse(event.body || '{}');
+        if (!date) return err(400, 'date (YYYY-MM-DD) required in body');
+        return ok(await captureSnapshots(date));
+      }
+    }
+
+    // TEMPORARY, MANUAL-TRIGGER-ONLY: lets an admin fire sendWeeklyComparisonReport() on
+    // demand for testing, separate from the real EventBridge-scheduled path (Step 4 — not
+    // built yet). Sends to WEEKLY_REPORT_RECIPIENTS (see that constant's own comment near the
+    // top of this file) — currently a single hardcoded test address, not real recipients.
+    // Same no-auth convention as capture-snapshot-for-date above; same "remove or gate before
+    // this is permanent surface area" caveat applies here too, doubly so since this one sends
+    // a real email with attachments on every call.
+    if (path === '/admin/send-weekly-report') {
+      if (method === 'POST') return ok(await sendWeeklyComparisonReport());
+    }
+
+    // ── Reports ───────────────────────────────────────────────────────────────
+    // ?format=pdf returns the actual PDF (Content-Type: application/pdf, base64-encoded body
+    // + isBase64Encoded: true — the standard API Gateway REST API convention for a binary
+    // Lambda-proxy response; this is the FIRST binary response this Lambda has ever returned,
+    // so there's no prior in-repo precedent to match — this follows AWS's own documented
+    // pattern for REST APIs directly). IMPORTANT: the API Gateway resource for this Lambda
+    // must have "Binary Media Types" configured to include application/pdf (or */*) for
+    // isBase64Encoded to actually take effect — that's a console/infra setting, not something
+    // this code can set itself; without it API Gateway will send the base64 TEXT as the body
+    // instead of decoding it back to binary. Omitting ?format=pdf (or any other value)
+    // preserves the existing JSON response, unchanged from Step 1.
+    if (path === '/reports/weekly-comparison') {
+      const { branchId, format } = event.queryStringParameters || {};
+      if (method === 'GET') {
+        if (!branchId) return err(400, 'branchId query parameter required');
+        const data = await computeWeeklyComparisonData(branchId);
+        if (format === 'pdf') {
+          const branch = await getBranch(branchId);
+          const stages = await getStagesRaw();
+          const pdfBuffer = generateWeeklyComparisonPdf(data, branch.name || branchId, stages);
+          return {
+            statusCode: 200,
+            headers: {
+              ...headers,
+              'Content-Type': 'application/pdf',
+              'Content-Disposition': `attachment; filename="Weekly-Funnel-Comparison_${data.fridayDate}_to_${data.thursdayDate}.pdf"`,
+            },
+            isBase64Encoded: true,
+            body: pdfBuffer.toString('base64'),
+          };
+        }
+        return ok(data);
+      }
     }
 
     // ── Settings ──────────────────────────────────────────────────────────────
@@ -398,14 +482,22 @@ async function seedStages() {
   ));
 }
 
-async function getStages() {
+// Raw (non-HTTP-wrapped) stage list — extracted so getWeeklyComparisonData's PDF path (see
+// the /reports/weekly-comparison route) can reuse the exact same seed/sort logic getStages()
+// already had, for the stage colors generateWeeklyComparisonPdf needs, without going through
+// an ok()-wrapped API response.
+async function getStagesRaw() {
   const res   = await ddb.send(new ScanCommand({ TableName: STAGES_TABLE }));
   const items = res.Items || [];
   if (items.length === 0) {
     await seedStages();
-    return ok(DEFAULT_STAGES.map(s => ({ ...s, active: true })));
+    return DEFAULT_STAGES.map(s => ({ ...s, active: true }));
   }
-  return ok(items.sort((a, b) => a.order - b.order));
+  return items.sort((a, b) => a.order - b.order);
+}
+
+async function getStages() {
+  return ok(await getStagesRaw());
 }
 
 async function addStage(body) {
@@ -695,6 +787,219 @@ async function getSnapshots(email, startDate, endDate, intake) {
   return ok(items);
 }
 
+// ── Weekly comparison report ──────────────────────────────────────────────────
+// Step 1 of the Weekly Progression Report feature (Friday funnel meeting):
+// aggregation only — no PDF/email/schedule yet. Structurally different from
+// ProgressionReportPage's per-person daily report (see CLAUDE.md's "Progression Report"
+// section): this aggregates ACROSS ALL USERS, per program, scoped to ONE branchId, comparing
+// exactly two snapshot dates (last Friday vs. this Thursday).
+
+// calcForecast/calcVariance ported verbatim from EntryPage.jsx (see CLAUDE.md's Data model
+// section) — no Forecast/Variance calculation existed anywhere in this Lambda file before
+// this, so this is a straight port, not a new formula. Keep in sync with EntryPage.jsx's
+// copies (and the other client-side copies documented in CLAUDE.md) if the formula ever
+// changes — there is no shared module between frontend and Lambda.
+function calcForecast(courseData) {
+  const enrolled    = courseData?.['Enrolled'] || 0;
+  const appReceived = courseData?.['Application Received'] || 0;
+  const appSent     = courseData?.['Application Sent'] || 0;
+  const hotProspect = courseData?.['Hot Prospect'] || 0;
+  const approved    = courseData?.['Approved'] || 0;
+  return Math.round(enrolled + (0.95 * appReceived) + (0.75 * appSent) + (0.50 * hotProspect) + approved);
+}
+
+function calcVariance(courseData) {
+  const inquiry = courseData?.['Inquiry'] || 0;
+  if (inquiry === 0) return null;
+  const leadC       = courseData?.['Lead (Contacted)'] || 0;
+  const leadCo      = courseData?.['Lead Connected'] || 0;
+  const prospect    = courseData?.['Prospect'] || 0;
+  const hotProspect = courseData?.['Hot Prospect'] || 0;
+  const appSent     = courseData?.['Application Sent'] || 0;
+  const appReceived = courseData?.['Application Received'] || 0;
+  const approved    = courseData?.['Approved'] || 0;
+  const enrolled    = courseData?.['Enrolled'] || 0;
+  const removed     = courseData?.['Removed'] || 0;
+  const sumStages   = leadC + leadCo + prospect + hotProspect + appSent + appReceived + approved + enrolled + removed;
+  return inquiry - sumStages;
+}
+
+// "This Thursday" = the most recent Thursday at or before today (today itself if today IS
+// Thursday); "last Friday" = 6 days before that (a Friday-to-Thursday span is always 6 days).
+// Uses the exact same UTC-calendar-date convention as captureSnapshots
+// (new Date().toISOString().slice(0,10)) so these dates line up with the pk (email#date)
+// captureSnapshots actually wrote, regardless of the Lambda's or any viewer's local timezone.
+function getWeeklyComparisonDates() {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const today = new Date(`${todayStr}T00:00:00Z`);
+  const dayOfWeek = today.getUTCDay(); // Sun=0, Mon=1, ... Thu=4, Fri=5, Sat=6
+  const daysSinceThursday = (dayOfWeek - 4 + 7) % 7;
+  const thisThursday = new Date(today);
+  thisThursday.setUTCDate(thisThursday.getUTCDate() - daysSinceThursday);
+  const lastFriday = new Date(thisThursday);
+  lastFriday.setUTCDate(lastFriday.getUTCDate() - 6);
+  return {
+    thursdayDate: thisThursday.toISOString().slice(0, 10),
+    fridayDate: lastFriday.toISOString().slice(0, 10),
+  };
+}
+
+// Sums every snapshot item for the given date into { courseName: { stageName: summedValue } },
+// scoped to ONE branchId — mirrors the nested-payload-unwrapping pattern already established
+// in ProgressionReportPage.jsx's/TeamPage.jsx's own getCourseStageMap helpers (see CLAUDE.md),
+// adapted here to sum ACROSS every user's snapshot for the date rather than reading one
+// person's data. No role filter — every active user's snapshot for that date counts, same
+// inclusive convention captureSnapshots itself uses (see CLAUDE.md's Lambda snapshot capture
+// section) rather than the reminder-email's role==='user'-only filter.
+function aggregateSnapshotsForDate(snapshotItems, date, branchId) {
+  const agg = {};
+  snapshotItems.filter(item => item.date === date).forEach(item => {
+    Object.entries(item.payload || {}).forEach(([courseName, byBranch]) => {
+      const stageMap = byBranch?.[branchId];
+      if (!stageMap) return;
+      const acc = agg[courseName] || {};
+      Object.entries(stageMap).forEach(([stageName, value]) => {
+        acc[stageName] = (acc[stageName] || 0) + (value || 0);
+      });
+      agg[courseName] = acc;
+    });
+  });
+  return agg;
+}
+
+// Raw summed stage values for one program on one date, plus the same Forecast/Variance
+// calculations the frontend already shows for this data (see calcForecast/calcVariance above).
+function buildStageSummary(stageMap) {
+  const s = stageMap || {};
+  return {
+    inquiry:             s['Inquiry'] || 0,
+    leadContacted:       s['Lead (Contacted)'] || 0,
+    leadConnected:       s['Lead Connected'] || 0,
+    prospect:            s['Prospect'] || 0,
+    hotProspect:         s['Hot Prospect'] || 0,
+    applicationSent:     s['Application Sent'] || 0,
+    applicationReceived: s['Application Received'] || 0,
+    approved:            s['Approved'] || 0,
+    enrolled:            s['Enrolled'] || 0,
+    removed:             s['Removed'] || 0,
+    forecast: calcForecast(s),
+    variance: calcVariance(s),
+  };
+}
+
+// Aggregates two funnel-snapshots dates (last Friday, this Thursday) across ALL users, per
+// program, scoped to ONE branchId — for the Weekly Progression Report's Friday funnel
+// meeting comparison. currentTarget is deliberately labeled "current" (not per-date) since
+// funnel-targets has no historical snapshot of its own — see CLAUDE.md's "Per-person,
+// per-location targets" section for why a target has no per-date history to compare against.
+// Renamed from getWeeklyComparisonData (Step 1) to computeWeeklyComparisonData: this now
+// returns the plain data object (no `ok()` HTTP wrapper) so the router (see the
+// /reports/weekly-comparison handler below) can reuse the same computed data for either the
+// JSON response or, when ?format=pdf is passed, feeding generateWeeklyComparisonPdf — both
+// paths need the raw object, only one of them wraps it in JSON. branchId presence is now
+// validated once in the router before either path runs, rather than duplicated here.
+async function computeWeeklyComparisonData(branchId) {
+  const { fridayDate, thursdayDate } = getWeeklyComparisonDates();
+
+  // Single scan covering both dates at once — same low-frequency/no-index tradeoff already
+  // made elsewhere in this file (getCoursesWithData, updateCourseKeyAcrossEntries) rather than
+  // adding a GSI for what's a once-a-week, admin-facing read.
+  const snapshotsRes = await ddb.send(new ScanCommand({
+    TableName: SNAPSHOTS_TABLE,
+    FilterExpression: '#date IN (:friday, :thursday)',
+    ExpressionAttributeNames:  { '#date': 'date' },
+    ExpressionAttributeValues: { ':friday': fridayDate, ':thursday': thursdayDate },
+  }));
+  const snapshotItems = snapshotsRes.Items || [];
+
+  const fridayAgg   = aggregateSnapshotsForDate(snapshotItems, fridayDate, branchId);
+  const thursdayAgg = aggregateSnapshotsForDate(snapshotItems, thursdayDate, branchId);
+
+  // Current target per courseId, summed across every contributor currently targeted at this
+  // branchId for the CURRENT intake — same aggregation as EntryPage's Team Entry Target
+  // column aggregate (getCourseTargetAggregate), just without the localTargets optimistic
+  // overlay since this runs server-side against real rows only.
+  const targetsByCourseId = {};
+  const intakeSetting = await getSetting('current-intake');
+  if (intakeSetting?.value?.month && intakeSetting?.value?.year) {
+    const intake = `${intakeSetting.value.year}-${intakeSetting.value.month}`;
+    const targetsRes = await ddb.send(new ScanCommand({
+      TableName: TARGETS_TABLE,
+      FilterExpression: '#intake = :intake',
+      ExpressionAttributeNames:  { '#intake': 'intake' },
+      ExpressionAttributeValues: { ':intake': intake },
+    }));
+    (targetsRes.Items || []).forEach(item => {
+      const [courseId, itemBranchId] = item.pk.split('#');
+      if (itemBranchId !== branchId) return;
+      targetsByCourseId[courseId] = (targetsByCourseId[courseId] || 0) + (item.target || 0);
+    });
+  }
+
+  // courseName<->courseId bridge — snapshot payloads are keyed by course NAME (same as
+  // dxb-funnel, see getCoursesWithData above), while funnel-targets/funnel-course-branches
+  // rows are keyed by courseId.
+  const coursesRes = await ddb.send(new ScanCommand({ TableName: COURSES_TABLE }));
+  const courses = coursesRes.Items || [];
+  const idByName = {};
+  const nameById = {};
+  const courseByName = {};
+  courses.forEach(c => { idByName[c.name] = c.id; nameById[c.id] = c.name; courseByName[c.name] = c; });
+
+  // ROOT set for `programs` is every course AVAILABLE at this branchId (funnel-course-branches
+  // — the same source of truth EntryPage.jsx's own course-availability checks use, see
+  // CLAUDE.md's Multi-location redesign section), NOT "whichever courses happen to have
+  // snapshot data or a target". A course available here with zero data on both dates must
+  // still render as a row with 0s (same app-wide convention: a course row is never hidden just
+  // because nobody entered data for it that period) — confirmed via a real example: Kenya had
+  // 24 courses available via course-branches but this used to only return the 10 that happened
+  // to have seeded snapshot data, silently dropping the other 14. Kept deliberately simple per
+  // this pass: just "active at this location" (course-branches' own `active` flag) — no
+  // disabledFrom-aware chronology like EntryPage.jsx's allCourseBranchActive applies to its
+  // "All Locations" sum; that's a bigger design question not yet decided for this report.
+  const courseBranchesRes = await ddb.send(new ScanCommand({ TableName: COURSE_BRANCHES_TABLE }));
+  const availableCourseIds = new Set(
+    (courseBranchesRes.Items || [])
+      .filter(cb => cb.branchId === branchId && cb.active !== false)
+      .map(cb => cb.courseId)
+  );
+
+  const courseNames = new Set();
+  availableCourseIds.forEach(courseId => {
+    const name = nameById[courseId];
+    if (name) courseNames.add(name);
+  });
+  // Defensive union, not the primary source: a course with real snapshot data or a target but
+  // (for whatever reason) no current course-branches row here still shows rather than
+  // vanishing — mirrors this app's existing everHadData precedent in spirit.
+  Object.keys(fridayAgg).forEach(name => courseNames.add(name));
+  Object.keys(thursdayAgg).forEach(name => courseNames.add(name));
+  Object.keys(targetsByCourseId).forEach(courseId => {
+    const name = nameById[courseId];
+    if (name) courseNames.add(name);
+  });
+
+  // pillar/order come straight from the same COURSES_TABLE scan already done above (no second
+  // fetch, no duplicated lookup logic) — added so generateWeeklyComparisonPdf can group/sort
+  // programs by pillar the same way EntryPage.jsx's coursesByPillar does, without needing its
+  // own independent courses fetch.
+  const programs = [...courseNames].sort().map(courseName => {
+    const courseId = idByName[courseName] || courseName;
+    const courseRecord = courseByName[courseName];
+    return {
+      courseId,
+      courseName,
+      pillar: courseRecord?.pillar ?? null,
+      order:  courseRecord?.order ?? 0,
+      friday:   buildStageSummary(fridayAgg[courseName]),
+      thursday: buildStageSummary(thursdayAgg[courseName]),
+      currentTarget: targetsByCourseId[courseId] || 0,
+    };
+  });
+
+  return { branchId, fridayDate, thursdayDate, programs };
+}
+
 // ── Reminder emails ───────────────────────────────────────────────────────────
 
 async function getGraphToken() {
@@ -827,9 +1132,115 @@ async function sendReminders() {
   }
 }
 
+// ── Weekly comparison report email (Step 3) ───────────────────────────────────
+// Reuses the exact same Microsoft Graph client-credentials infra as sendReminders above
+// (getGraphToken(), same MAIL_SENDER/AZURE_* env vars) — no new auth path. Builds ONE PDF per
+// active branch (via computeWeeklyComparisonData + generateWeeklyComparisonPdf, Steps 1-2)
+// and sends them all as attachments on a SINGLE email, rather than one email per location.
+//
+// Attachment size: Microsoft Graph's sendMail JSON-body attachment approach
+// (#microsoft.graph.fileAttachment + base64 contentBytes, used here) is documented as safe
+// up to roughly 3MB per attachment / ~4MB total request size before you must switch to a
+// separate large-file upload session (createUploadSession) instead. This report is table-only
+// — no chart image, no logo — and every PDF generated during Step 2's testing came out at
+// ~25-35KB raw (~35-47KB once base64-encoded, +33% overhead). Even with several times more
+// programs per location than tested, or 10+ branches, this stays two orders of magnitude
+// under that 3MB/4MB ceiling — there is no realistic near-term risk here. Re-check this
+// comment's assumption if this report ever grows to include embedded images/charts (it
+// doesn't today) or the number of branches/programs grows dramatically.
+async function sendWeeklyComparisonReport() {
+  const branchesRes = await ddb.send(new ScanCommand({ TableName: BRANCHES_TABLE }));
+  const branches = (branchesRes.Items || []).filter(b => b.active !== false);
+  if (branches.length === 0) {
+    console.log('No active branches - skipping weekly comparison report');
+    return { success: true, skipped: true, reason: 'no active branches' };
+  }
+
+  const stages = await getStagesRaw();
+
+  let fridayDate, thursdayDate;
+  const attachments = [];
+  for (const branch of branches) {
+    const data = await computeWeeklyComparisonData(branch.id);
+    fridayDate = data.fridayDate;
+    thursdayDate = data.thursdayDate;
+    const pdfBuffer = generateWeeklyComparisonPdf(data, branch.name, stages);
+    attachments.push({
+      '@odata.type': '#microsoft.graph.fileAttachment',
+      name: `Weekly-Report-${(branch.name || branch.id).replace(/\s+/g, '-')}-${data.thursdayDate}.pdf`,
+      contentType: 'application/pdf',
+      contentBytes: pdfBuffer.toString('base64'),
+    });
+    console.log(`Weekly report PDF built for ${branch.name} (${pdfBuffer.length} bytes)`);
+  }
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 520px;
+      margin: 0 auto; padding: 24px;">
+      <div style="background: #0f172a; padding: 20px 24px;
+        border-radius: 8px 8px 0 0;">
+        <h1 style="color: white; font-size: 18px; margin: 0;">
+          DXB Enrolment Funnel
+        </h1>
+        <p style="color: rgba(255,255,255,0.5); font-size: 12px; margin: 4px 0 0;">
+          NEXT Education Group
+        </p>
+      </div>
+      <div style="border: 1px solid #e2e8f0; border-top: none;
+        padding: 24px; border-radius: 0 0 8px 8px;">
+        <p style="color: #0f172a; font-size: 15px;">Hi,</p>
+        <p style="color: #475569; font-size: 14px; line-height: 1.6;">
+          Attached is the Weekly Funnel Comparison Report, comparing
+          <strong>${fridayDate}</strong> (last Friday) to
+          <strong>${thursdayDate}</strong> (this Thursday) — one PDF per location.
+        </p>
+        <p style="color: #94a3b8; font-size: 12px; margin-top: 24px;">
+          This is an automated report. Please do not reply to this email.
+        </p>
+      </div>
+    </div>
+  `;
+
+  const token = await getGraphToken();
+  const res = await fetch(
+    `https://graph.microsoft.com/v1.0/users/${MAIL_SENDER}/sendMail`,
+    {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: {
+          subject: `Weekly Funnel Comparison Report - ${fridayDate} vs ${thursdayDate}`,
+          body: { contentType: 'HTML', content: html },
+          from: { emailAddress: { address: MAIL_SENDER, name: 'DXB Funnel' } },
+          toRecipients: WEEKLY_REPORT_RECIPIENTS.map(address => ({ emailAddress: { address } })),
+          attachments,
+        },
+        saveToSentItems: false,
+      }),
+    }
+  );
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => '');
+    console.error('Graph sendMail failed:', res.status, bodyText);
+    return { success: false, status: res.status, error: bodyText };
+  }
+
+  return { success: true, branches: branches.length, attachments: attachments.length, recipients: WEEKLY_REPORT_RECIPIENTS };
+}
+
 // ── Snapshot capture ──────────────────────────────────────────────────────────
 
-async function captureSnapshots() {
+// dateOverride ("YYYY-MM-DD") lets a caller capture under an arbitrary date instead of today
+// — added purely to support POST /admin/capture-snapshot-for-date (see the dev-testing-only
+// endpoint below) for backfilling test snapshots. The real EventBridge-triggered nightly path
+// (event.task === 'captureSnapshots' in the router) still calls this with NO argument, so it
+// keeps defaulting to today exactly as before — behavior for the real schedule is unchanged.
+// Nothing else about capture logic (which users, what payload, idempotency) is affected by
+// this — only which date string the snapshot gets written under.
+async function captureSnapshots(dateOverride) {
   const intakeSetting = await getSetting('current-intake');
   if (!intakeSetting?.value?.month || !intakeSetting?.value?.year) {
     console.log('No current-intake setting found - skipping snapshot capture');
@@ -838,7 +1249,7 @@ async function captureSnapshots() {
   const intakeMonth = intakeSetting.value.month;
   const year = intakeSetting.value.year;
   const intake = `${year}-${intakeMonth}`;
-  const todayStr = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+  const todayStr = dateOverride || new Date().toISOString().slice(0, 10); // YYYY-MM-DD
 
   const usersRes = await ddb.send(new ScanCommand({ TableName: USERS_TABLE }));
   // Any active user of any role is eligible — the real filter is "has entry data for

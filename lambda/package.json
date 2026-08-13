@@ -1,0 +1,11 @@
+{
+  "name": "dxb-funnel-lambda",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Dependency manifest for the Lambda deploy zip only. lambda/index.mjs previously had zero npm dependencies of its own (@aws-sdk/* comes bundled with the Node.js Lambda runtime), so no package.json existed here before. jspdf/jspdf-autotable (added for the Weekly Progression Report PDF, see lambda/weeklyReportPdf.mjs) are NOT provided by the runtime, so before zipping for deploy: run `npm install --omit=dev` inside this lambda/ directory and include the resulting node_modules/ in the zip alongside index.mjs and weeklyReportPdf.mjs.",
+  "dependencies": {
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.8"
+  }
+}
