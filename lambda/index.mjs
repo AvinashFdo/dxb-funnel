@@ -1110,7 +1110,17 @@ async function sendReminders() {
     const todayStr = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
 
     const usersRes = await ddb.send(new ScanCommand({ TableName: USERS_TABLE }));
-    const users = (usersRes.Items || []).filter(u => u.role !== 'admin' && u.role !== 'manager' && !u.disabled);
+    // Managers stay fully excluded regardless of assignment (unchanged). Admins are now
+    // included too, but only if they have a real course assignment somewhere in
+    // coursesByBranch — same "has real assignment" shape already used for manager
+    // eligibility elsewhere (e.g. EntryPage.jsx's Confirm Daily Update gate:
+    // Object.values(appUser?.coursesByBranch || {}).flat().length > 0) — reused here
+    // rather than a new/different assignment check.
+    const users = (usersRes.Items || []).filter(u => {
+      if (u.disabled || u.role === 'manager') return false;
+      if (u.role === 'admin') return Object.values(u.coursesByBranch || {}).flat().length > 0;
+      return true;
+    });
 
     const token = await getGraphToken();
 

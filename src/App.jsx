@@ -23,9 +23,11 @@ const msalInstance = new PublicClientApplication(msalConfig);
 // only ever reachable at the EFFECTIVE 'user' role (a real user, or admin/manager currently
 // in My User View); 'team'/'progression' only at the effective admin/manager role. 'entry'
 // and 'admin' have no role restriction here — 'admin' already degrades gracefully to
-// EntryPage content for a real 'user' role in the routing switch below, so it needs no
-// special-casing. Used only to validate a page restored from sessionStorage on refresh —
-// never to gate live navigation, which SubBar.jsx's tab visibility already handles.
+// EntryPage content in the routing switch below for anyone who isn't a real admin
+// (a real 'user', AND — since manager access to AdminPage was removed — a manager too
+// now), so it needs no special-casing here either. Used only to validate a page restored
+// from sessionStorage on refresh — never to gate live navigation, which SubBar.jsx's tab
+// visibility already handles.
 function isPageAccessible(page, user, viewMode) {
   if (!user) return false;
   const effectiveRole = viewMode === 'user' && (user.role === 'admin' || user.role === 'manager')
@@ -357,7 +359,7 @@ function App() {
       case 'team':      return <TeamPage      intake={intake} stages={stages} courses={courses} targets={targets} branches={branches} refreshTargets={() => fetchTargets(year, month)} teamSelectedCourseId={teamSelectedCourseId} onTeamCourseFilter={setTeamSelectedCourseId} teamSelectedEmail={teamSelectedEmail} onTeamMemberFilter={(email) => { setTeamSelectedEmail(email); setTeamSelectedCourseId(null); setTeamSelectedPillar(null); setTeamSelectedLocation(null); }} teamSelectedPillar={teamSelectedPillar} onTeamPillarFilter={setTeamSelectedPillar} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
       case 'progression': return <ProgressionReportPage appUser={appUser} courses={courses} stages={stages} targets={targets} branches={branches} intake={intake} />;
       case 'admin':
-        return (appUser.role === 'admin' || appUser.role === 'manager')
+        return appUser.role === 'admin'
           ? <AdminPage appUser={appUser} courses={courses} refreshAppUser={refreshAppUser} />
           : <EntryPage appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={handleViewModeChange} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} personalSelectedLocation={personalSelectedLocation} onPersonalLocationFilter={setPersonalSelectedLocation} />;
       default:          return <EntryPage     appUser={effectiveUser} intake={intake} stages={stages} refreshStages={refreshStages} courses={courses} refreshCourses={fetchCourses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} viewMode={viewMode} onViewModeChange={handleViewModeChange} realRole={appUser?.role} branches={branches} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} personalSelectedLocation={personalSelectedLocation} onPersonalLocationFilter={setPersonalSelectedLocation} />;

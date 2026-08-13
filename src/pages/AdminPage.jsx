@@ -505,6 +505,15 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
     openDisableModal(targets.map(c => c.id), `${targets.length} program${targets.length !== 1 ? 's' : ''}`);
   };
 
+  // Second, independent gate on top of App.jsx's own routing check (which already
+  // renders EntryPage instead of this component for anyone but an admin) — same
+  // defense-in-depth precedent already used by ProgressionReportPage.jsx's own
+  // `if (!isAdminOrManager) return null;`. Managers no longer get any access to user
+  // management/Manage Locations/Course Availability, all of which live only inside this
+  // component — this guard is what stops them even if some future routing change ever
+  // let currentPage === 'admin' reach here for a non-admin.
+  if (appUser?.role !== 'admin') return null;
+
   if (loading) {
     return (
       <div className="page-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 300 }}>
@@ -967,7 +976,7 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
         </div>
         </div>
 
-        {(appUser?.role === 'admin' || appUser?.role === 'manager') && (
+        {appUser?.role === 'admin' && (
           <div className="card" style={{ marginTop: 20, padding: '16px 20px' }}>
             <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)', marginBottom: 2 }}>
               Course Availability
