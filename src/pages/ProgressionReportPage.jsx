@@ -62,6 +62,16 @@ const DELTA_SPLIT_PATTERN = /^(.*?)(\s*\(([+-]\d+)\))$/;
 // excluded from the chart's line set.
 const CHART_EXCLUDED_STAGES = ['Variance'];
 
+// The 3 smaller trend charts added above the big "Overall Progress" chart — each is the
+// exact same ProgressionChart component, just scoped to its own stage subset via a
+// `names` filter against chartStages (which is already sorted by stage.order), so each
+// mini chart's own legend/lines stay in stage.order sequence too, not the order listed here.
+const MINI_CHART_STAGE_GROUPS = [
+  { title: 'Inquiry Progression', names: ['Inquiry', 'Lead (Contacted)', 'Lead Connected'] },
+  { title: 'Prospect Progression', names: ['Prospect', 'Hot Prospect', 'Application Sent'] },
+  { title: 'Application Progression', names: ['Application Received', 'Approved', 'Enrolled', 'Forecast', 'Removed'] },
+];
+
 // Sums one stage's per-date value across every selected course, reusing each course's
 // already-built buildStageSeries() output rather than recomputing anything. A date only
 // becomes a real (non-null) point if AT LEAST ONE course has actual data that day; a
@@ -111,7 +121,7 @@ function toChartData(dates, valuesByStage) {
   });
 }
 
-function ProgressionChart({ title, data, chartStages, stages, containerRef, isMobile }) {
+function ProgressionChart({ title, data, chartStages, stages, containerRef, isMobile, legendBelow = false }) {
   const [hiddenStages, setHiddenStages] = useState(() => new Set());
 
   const toggleStage = (name) => {
@@ -122,6 +132,12 @@ function ProgressionChart({ title, data, chartStages, stages, containerRef, isMo
     });
   };
 
+  // legendBelow forces the below-chart layout unconditionally (used by the 3 mini
+  // charts, which never show a side legend at any width) — isMobile alone still forces
+  // it too, so the original mobile-only behavior (the big chart's own, unaffected by
+  // this prop) is preserved: legendBelow=false + isMobile=true still goes below.
+  const showLegendBelow = legendBelow || isMobile;
+
   // A plain <Legend payload={...}> does NOT preserve the order given to it here —
   // verified in an isolated test harness that Recharts 3.10.1 re-sorts the legend
   // alphabetically (Application Received, Application Sent, Approved, Enrolled,
@@ -129,13 +145,14 @@ function ProgressionChart({ title, data, chartStages, stages, containerRef, isMo
   // in. A fully custom content renderer is what actually bypasses that and renders
   // chartStages (already sorted by stage.order) in the order given — confirmed by
   // re-running the same harness with this approach and reading the resulting DOM order.
-  // On mobile the legend moves below the chart (a horizontal wrapping row) instead of
-  // beside it (a vertical column) — see the container layout below — so the <ul>/<li>
-  // layout direction and spacing follow isMobile too. Only layout/position changes here;
-  // chartStages is still rendered in the same stage.order sequence either way (the whole
-  // point of this custom renderer over Recharts' own <Legend>, per the comment above).
+  // The legend moves below the chart (a horizontal wrapping row) instead of beside it
+  // (a vertical column) whenever showLegendBelow is true — see the container layout
+  // below — so the <ul>/<li> layout direction and spacing follow that flag too. Only
+  // layout/position changes here; chartStages is still rendered in the same stage.order
+  // sequence either way (the whole point of this custom renderer over Recharts' own
+  // <Legend>, per the comment above).
   const renderLegend = () => (
-    <ul style={isMobile
+    <ul style={showLegendBelow
       ? { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '4px 14px' }
       : { listStyle: 'none', margin: 0, padding: 0 }
     }>
@@ -172,22 +189,22 @@ function ProgressionChart({ title, data, chartStages, stages, containerRef, isMo
             them. A flex row with the chart at flex:1 and the legend as a fixed-width
             column immediately beside it fills the full card width predictably. */}
         <div ref={containerRef} style={{
-          display: 'flex', flexDirection: isMobile ? 'column' : 'row',
+          display: 'flex', flexDirection: showLegendBelow ? 'column' : 'row',
           gap: 16, alignItems: 'stretch', background: 'var(--surface)',
         }}>
-          <div style={isMobile
+          <div style={showLegendBelow
             // flex:1 (flex-basis:0 flex-grow:1) sizes this div along the CONTAINER's main
             // axis — width in the row layout below, but height once the container switches
-            // to flexDirection:'column' on mobile. The container itself has no explicit
-            // height (auto, sized by its children), so flex-grow has nothing real to grow
-            // into and flex-basis:0 collapses this div to 0 height, hiding the chart
-            // entirely — the explicit height:420 alongside it does NOT override flex-basis
-            // on the main axis. Confirmed directly by reading this exact style object rather
-            // than assumed. Dropping flex:1 here (in favor of width:100% + a fixed
-            // flexShrink:0, since column-mode default flex-shrink:1 could otherwise still
-            // squash it if a sibling ever demanded more room) keeps height:420 as the real
-            // source of truth for this div's size on mobile, independent of the legend now
-            // stacked below it.
+            // to flexDirection:'column' (mobile, or a mini chart with legendBelow forced).
+            // The container itself has no explicit height (auto, sized by its children), so
+            // flex-grow has nothing real to grow into and flex-basis:0 collapses this div to
+            // 0 height, hiding the chart entirely — the explicit height:420 alongside it does
+            // NOT override flex-basis on the main axis. Confirmed directly by reading this
+            // exact style object rather than assumed. Dropping flex:1 here (in favor of
+            // width:100% + a fixed flexShrink:0, since column-mode default flex-shrink:1
+            // could otherwise still squash it if a sibling ever demanded more room) keeps
+            // height:420 as the real source of truth for this div's size in column mode,
+            // independent of the legend now stacked below it.
             ? { width: '100%', height: 420, flexShrink: 0 }
             : { flex: 1, minWidth: 0, height: 420 }
           }>
@@ -236,7 +253,7 @@ function ProgressionChart({ title, data, chartStages, stages, containerRef, isMo
               </LineChart>
             </ResponsiveContainer>
           </div>
-          <div style={isMobile
+          <div style={showLegendBelow
             ? { width: '100%', flexShrink: 0, display: 'flex', alignItems: 'center' }
             : { width: 160, flexShrink: 0, display: 'flex', alignItems: 'center' }
           }>
@@ -1109,6 +1126,34 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
               </button>
             </div>
             {renderProgressionTable(displayHeading, dates, visibleStages, stages, displaySeriesByStage)}
+
+            {/* 3-across row of mini charts, each with legendBelow forced (so no side
+                legend eats into their width — that freed width is what lets 3 fit
+                comfortably side by side on desktop), same isMobile-driven
+                grid-to-single-column convention DashboardPage.jsx's own two-col charts
+                grid already uses, just with 3 columns instead of 2. The big "Trend"
+                chart is a separate, unaffected full-width element below — it keeps its
+                own isMobile-only legend-below behavior (legendBelow left at its default
+                false), unrelated to this grid. */}
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, 1fr)', gap: 16 }}>
+              {MINI_CHART_STAGE_GROUPS.map(group => {
+                const miniStages = chartStages.filter(s => group.names.includes(s.name));
+                return (
+                  <ProgressionChart
+                    key={group.title}
+                    title={group.title}
+                    data={toChartData(dates, Object.fromEntries(
+                      miniStages.map(s => [s.name, displaySeriesByStage[s.name].map(p => p.value)])
+                    ))}
+                    chartStages={miniStages}
+                    stages={stages}
+                    containerRef={null}
+                    isMobile={isMobile}
+                    legendBelow
+                  />
+                );
+              })}
+            </div>
 
             <ProgressionChart
               title={`${displayHeading} - Trend`}

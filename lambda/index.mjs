@@ -997,7 +997,15 @@ async function computeWeeklyComparisonData(branchId) {
     };
   });
 
-  return { branchId, fridayDate, thursdayDate, programs };
+  // intakeMonth/intakeYear reuse the SAME settings#current-intake lookup already done above
+  // for the target aggregation — no second fetch, no duplicated logic. Included here so
+  // generateWeeklyComparisonPdf's header can show the intake alongside the location without
+  // needing its own fetch or an extra parameter threaded through from the caller.
+  return {
+    branchId, fridayDate, thursdayDate, programs,
+    intakeMonth: intakeSetting?.value?.month ?? null,
+    intakeYear: intakeSetting?.value?.year ?? null,
+  };
 }
 
 // ── Reminder emails ───────────────────────────────────────────────────────────

@@ -387,14 +387,17 @@ function drawComparisonTable(doc, { startY, marginX, head, body, foot, stages, h
 
 // data = the exact shape computeWeeklyComparisonData() in lambda/index.mjs returns:
 // { branchId, fridayDate, thursdayDate, programs: [{ courseId, courseName, pillar, order,
-// friday, thursday, currentTarget }] }. pillar/order come straight off the same COURSES_TABLE
-// scan that function already does (see its own comment) — used here to group/sort programs
-// exactly like EntryPage.jsx's coursesByPillar, without this file needing its own courses
-// fetch. branchName is looked up separately by the caller (funnel-branches, not part of that
-// data shape). stages = the raw funnel-stages items (from getStagesRaw() in index.mjs) used
-// for header colors, same source every on-screen table already reads via stageColorByName.
+// friday, thursday, currentTarget }], intakeMonth, intakeYear }. pillar/order come straight off
+// the same COURSES_TABLE scan that function already does (see its own comment) — used here to
+// group/sort programs exactly like EntryPage.jsx's coursesByPillar, without this file needing
+// its own courses fetch. intakeMonth/intakeYear likewise reuse that function's own
+// settings#current-intake lookup (already needed there for Target aggregation) rather than a
+// second fetch here — used only for the header's "Location · Month Year" label. branchName is
+// looked up separately by the caller (funnel-branches, not part of that data shape). stages =
+// the raw funnel-stages items (from getStagesRaw() in index.mjs) used for header colors, same
+// source every on-screen table already reads via stageColorByName.
 // Returns a Buffer (no filesystem write, no email — Step 3 attaches this to an email).
-export function generateWeeklyComparisonPdf({ fridayDate, thursdayDate, programs }, branchName, stages) {
+export function generateWeeklyComparisonPdf({ fridayDate, thursdayDate, programs, intakeMonth, intakeYear }, branchName, stages) {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const marginX = 40;
@@ -413,7 +416,14 @@ export function generateWeeklyComparisonPdf({ fridayDate, thursdayDate, programs
   doc.text('Weekly Funnel Comparison Report', marginX, y);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(11);
-  doc.text(branchName || '-', pageWidth - marginX, y, { align: 'right' });
+  // "Dubai · Oct 2026" — intake appended only when known (computeWeeklyComparisonData reuses
+  // its own settings#current-intake lookup for this, see that function's own comment; falls
+  // back to just the location alone if the setting somehow isn't set, rather than a dangling
+  // "·" with nothing after it).
+  const locationLabel = (intakeMonth && intakeYear)
+    ? `${branchName || '-'} · ${intakeMonth} ${intakeYear}`
+    : (branchName || '-');
+  doc.text(locationLabel, pageWidth - marginX, y, { align: 'right' });
   y += 22;
 
   const head = [['Program', ...RAW_STAGE_COLUMNS.map(c => c.name), 'Forecast', 'Variance', 'Target']];
