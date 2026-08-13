@@ -527,6 +527,16 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
   const [exportingPdf, setExportingPdf] = useState(false);
   const requestIdRef = useRef(0);
   const chartRef = useRef(null);
+  // One ref per MINI_CHART_STAGE_GROUPS entry (fixed at 3, so 3 individual useRef calls
+  // rather than a dynamically-sized array of refs) — each captured separately for the PDF
+  // export (see handleExportPdf) rather than folded into chartRef's single capture.
+  const miniChartRef1 = useRef(null);
+  const miniChartRef2 = useRef(null);
+  const miniChartRef3 = useRef(null);
+  // Zipped with MINI_CHART_STAGE_GROUPS by index below (both fixed at 3 entries) — lets
+  // the render map and the PDF export loop over the same ref set without repeating
+  // 3 near-identical branches by hand in either place.
+  const miniChartRefs = [miniChartRef1, miniChartRef2, miniChartRef3];
   const courseButtonRef = useRef(null);
 
   useEffect(() => {
@@ -831,6 +841,47 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
       });
 
       let afterTableY = (doc.lastAutoTable?.finalY || y) + 24;
+      const pageHeight = doc.internal.pageSize.getHeight();
+
+      // The 3 mini charts are captured SEPARATELY from the big chart (4 html2canvas
+      // calls total, not 1) rather than wrapping all 4 in one shared container ref for a
+      // single capture. A single combined capture would match the on-screen layout
+      // automatically, but its height would be the sum of the mini row's height AND the
+      // big chart's height together (roughly 1.1x a full landscape page on real desktop
+      // dimensions, by rough estimate) — too tall to ever fit on ONE page, even a fresh
+      // one, and this file's existing pagination check only moves an image to a new page
+      // when it doesn't fit the CURRENT page; it doesn't split one oversized image across
+      // multiple pages. Capturing each chart separately keeps every individual image at a
+      // safe, already-proven-to-fit height (matching the single big chart's own existing
+      // behavior), while placing the 3 mini images side-by-side with explicit x-offsets
+      // (mirroring their on-screen `repeat(3, 1fr)` grid) still reproduces the exact
+      // 3-across-then-full-width arrangement the requirement calls for — just via layout
+      // math here instead of relying on the DOM to do it in one shot.
+      const miniCanvases = (
+        await Promise.all(miniChartRefs.map(ref =>
+          ref.current ? html2canvas(ref.current, { scale: 2, backgroundColor: '#ffffff' }) : null
+        ))
+      ).filter(Boolean);
+
+      if (miniCanvases.length > 0) {
+        const miniGap = 12; // pt — mirrors the on-screen grid's gap:16 (px), scaled for the page
+        const colWidth = (pageWidth - marginX * 2 - miniGap * (miniCanvases.length - 1)) / miniCanvases.length;
+        const rowHeight = Math.max(...miniCanvases.map(c => (c.height / c.width) * colWidth));
+
+        // Same single-image "does it fit the current page; if not, start a fresh one"
+        // check the big chart below already uses — reused as-is for this row, not a new
+        // pagination mechanism.
+        if (afterTableY + rowHeight > pageHeight - 30) {
+          doc.addPage();
+          afterTableY = 40;
+        }
+        miniCanvases.forEach((canvas, i) => {
+          const imgHeight = (canvas.height / canvas.width) * colWidth;
+          const x = marginX + i * (colWidth + miniGap);
+          doc.addImage(canvas.toDataURL('image/png'), 'PNG', x, afterTableY, colWidth, imgHeight);
+        });
+        afterTableY += rowHeight + 20;
+      }
 
       if (chartRef.current) {
         // Recharts has no built-in image-export API — html2canvas rasterizing the
@@ -841,7 +892,6 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
         const imgData = canvas.toDataURL('image/png');
         const imgWidth = pageWidth - marginX * 2;
         const imgHeight = (canvas.height / canvas.width) * imgWidth;
-        const pageHeight = doc.internal.pageSize.getHeight();
         if (afterTableY + imgHeight > pageHeight - 30) {
           doc.addPage();
           afterTableY = 40;
@@ -1136,7 +1186,7 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
                 own isMobile-only legend-below behavior (legendBelow left at its default
                 false), unrelated to this grid. */}
             <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, 1fr)', gap: 16 }}>
-              {MINI_CHART_STAGE_GROUPS.map(group => {
+              {MINI_CHART_STAGE_GROUPS.map((group, i) => {
                 const miniStages = chartStages.filter(s => group.names.includes(s.name));
                 return (
                   <ProgressionChart
@@ -1147,7 +1197,7 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
                     ))}
                     chartStages={miniStages}
                     stages={stages}
-                    containerRef={null}
+                    containerRef={miniChartRefs[i]}
                     isMobile={isMobile}
                     legendBelow
                   />

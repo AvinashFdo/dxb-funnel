@@ -201,32 +201,13 @@ export const handler = async (event) => {
     }
 
     // ── Admin / dev-testing tooling ──────────────────────────────────────────────
-    // TEMPORARY, DEV-TESTING-ONLY: lets an admin manually backfill a funnel-snapshots row for
-    // an arbitrary past date (the real capture path only ever runs for "today", via the
-    // EventBridge-triggered task above). Added solely to seed real snapshot data in dev for
-    // the new Weekly Progression Report's aggregation logic, which needs snapshots on two
-    // specific dates (last Friday, this Thursday) that don't naturally exist yet. No auth/role
-    // check — matches this file's existing convention (no endpoint here does its own
-    // auth/role gating; the frontend is the only access-control layer today). REMOVE this
-    // endpoint (or gate it behind an explicit admin-only check) before treating it as
-    // permanent surface area — it lets anyone with the API URL rewrite snapshot history for
-    // any date, which is fine for a dev backfill tool but not something prod should carry
-    // indefinitely.
-    if (path === '/admin/capture-snapshot-for-date') {
-      if (method === 'POST') {
-        const { date } = JSON.parse(event.body || '{}');
-        if (!date) return err(400, 'date (YYYY-MM-DD) required in body');
-        return ok(await captureSnapshots(date));
-      }
-    }
-
     // TEMPORARY, MANUAL-TRIGGER-ONLY: lets an admin fire sendWeeklyComparisonReport() on
-    // demand for testing, separate from the real EventBridge-scheduled path (Step 4 — not
-    // built yet). Sends to WEEKLY_REPORT_RECIPIENTS (see that constant's own comment near the
-    // top of this file) — currently a single hardcoded test address, not real recipients.
-    // Same no-auth convention as capture-snapshot-for-date above; same "remove or gate before
-    // this is permanent surface area" caveat applies here too, doubly so since this one sends
-    // a real email with attachments on every call.
+    // demand for testing, separate from the real EventBridge-scheduled path. Sends to
+    // WEEKLY_REPORT_RECIPIENTS (see that constant's own comment near the top of this file).
+    // No auth/role check — matches this file's existing convention (no endpoint here does its
+    // own auth/role gating; the frontend is the only access-control layer today). Same "remove
+    // or gate before this is permanent surface area" caveat as any other endpoint here, doubly
+    // so since this one sends a real email with attachments on every call.
     if (path === '/admin/send-weekly-report') {
       if (method === 'POST') return ok(await sendWeeklyComparisonReport());
     }
@@ -1251,14 +1232,7 @@ async function sendWeeklyComparisonReport() {
 
 // ── Snapshot capture ──────────────────────────────────────────────────────────
 
-// dateOverride ("YYYY-MM-DD") lets a caller capture under an arbitrary date instead of today
-// — added purely to support POST /admin/capture-snapshot-for-date (see the dev-testing-only
-// endpoint below) for backfilling test snapshots. The real EventBridge-triggered nightly path
-// (event.task === 'captureSnapshots' in the router) still calls this with NO argument, so it
-// keeps defaulting to today exactly as before — behavior for the real schedule is unchanged.
-// Nothing else about capture logic (which users, what payload, idempotency) is affected by
-// this — only which date string the snapshot gets written under.
-async function captureSnapshots(dateOverride) {
+async function captureSnapshots() {
   const intakeSetting = await getSetting('current-intake');
   if (!intakeSetting?.value?.month || !intakeSetting?.value?.year) {
     console.log('No current-intake setting found - skipping snapshot capture');
@@ -1267,7 +1241,7 @@ async function captureSnapshots(dateOverride) {
   const intakeMonth = intakeSetting.value.month;
   const year = intakeSetting.value.year;
   const intake = `${year}-${intakeMonth}`;
-  const todayStr = dateOverride || new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+  const todayStr = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
 
   const usersRes = await ddb.send(new ScanCommand({ TableName: USERS_TABLE }));
   // Any active user of any role is eligible — the real filter is "has entry data for
