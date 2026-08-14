@@ -222,20 +222,22 @@ function buildRow(label, summary, currentTarget, hasDelta, baselineSummary) {
   return row;
 }
 
-// Column index -> header color, for didParseCell below. Index 0 is "Program" (no override,
-// keeps the default dark-navy header set in headStyles). Indices line up 1:1 with
-// [...RAW_STAGE_COLUMNS, Forecast, Variance, Target] — the same order buildRow() pushes in.
+// Column index -> header color, for didParseCell below. Index 0 is the new "Pillar" column,
+// index 1 is "Program" (neither gets an override, keeping the default dark-navy header set in
+// headStyles). Indices 2+ line up 1:1 with [...RAW_STAGE_COLUMNS, Forecast, Variance, Target]
+// — the same order buildRow() pushes in, just shifted right by 2 (Pillar + Program) instead of
+// the previous 1 (Program only).
+const STAGE_COLUMN_START = 2;
 function headerColorForColumnIndex(colIndex, stages) {
-  if (colIndex >= 1 && colIndex <= RAW_STAGE_COLUMNS.length) {
-    return stageColorByName(RAW_STAGE_COLUMNS[colIndex - 1].name, stages);
+  if (colIndex >= STAGE_COLUMN_START && colIndex < STAGE_COLUMN_START + RAW_STAGE_COLUMNS.length) {
+    return stageColorByName(RAW_STAGE_COLUMNS[colIndex - STAGE_COLUMN_START].name, stages);
   }
-  if (colIndex === RAW_STAGE_COLUMNS.length + 1) return FORECAST_HEADER_COLOR;
-  if (colIndex === RAW_STAGE_COLUMNS.length + 2) return VARIANCE_HEADER_COLOR;
-  if (colIndex === RAW_STAGE_COLUMNS.length + 3) return TARGET_HEADER_COLOR;
+  if (colIndex === STAGE_COLUMN_START + RAW_STAGE_COLUMNS.length) return FORECAST_HEADER_COLOR;
+  if (colIndex === STAGE_COLUMN_START + RAW_STAGE_COLUMNS.length + 1) return VARIANCE_HEADER_COLOR;
+  if (colIndex === STAGE_COLUMN_START + RAW_STAGE_COLUMNS.length + 2) return TARGET_HEADER_COLOR;
   return null;
 }
-const TARGET_COLUMN_INDEX = RAW_STAGE_COLUMNS.length + 3; // never gets delta coloring/blanking
-const TOTAL_COLUMN_COUNT  = 1 + RAW_STAGE_COLUMNS.length + 3; // Program + raw stages + Forecast + Variance + Target — used for the pillar divider row's colSpan
+const TARGET_COLUMN_INDEX = STAGE_COLUMN_START + RAW_STAGE_COLUMNS.length + 2; // never gets delta coloring/blanking
 
 // Groups programs by pillar (PILLAR_LIST order — Aviation, Built Environment, Tech, Business,
 // Social Science and Professions, same order src/constants.js's PILLAR_LIST/Object.keys(PILLARS)
@@ -260,34 +262,71 @@ function groupProgramsByPillar(programs) {
   return groups;
 }
 
-// A single colSpanned row, styled as a light-tinted divider/heading — matches Team Entry's
-// ACTUAL pillar-row convention verified directly in EntryPage.jsx: a soft tinted band
-// (PILLAR_COLORS[pillar] + '20', ~12.5% opacity) with the pillar's own saturated color used
-// for the TEXT against it, not a solid saturated fill with white text (that was this file's
-// first, wrong attempt — confirmed wrong via screenshot, since it looked nothing like Team
-// Entry's actual soft banding).
-function buildPillarDividerRow(pillarName) {
+// Builds the rowSpan CellDef for a pillar group's leading (leftmost) column — replaces the
+// old full-width colSpanned divider row entirely. jspdf-autotable 5.0.8 (the version pinned
+// in lambda/package.json — confirmed via its own dist/index.d.ts, which declares `rowSpan` on
+// both `Cell` and `CellDef`, and via the README's own documented usage,
+// `{ content: 'Text', colSpan: 2, rowSpan: 2, styles: {...} }`) supports rowSpan natively at
+// the core rendering layer (parseSection's rowSpansLeftForColumn bookkeeping, confirmed by
+// reading the compiled source directly) — not merely an HTML-table-parsing convenience — so
+// this uses real rowSpan rather than the manual "blank on repeat rows + hand-drawn text at a
+// tracked y-midpoint" fallback: it's the more robust option given the feature is genuinely
+// present, and `valign: 'middle'` below is handled by the same layer (it accumulates
+// `contentHeight` across the whole span before positioning text), so the pillar name is
+// vertically centered across its group's full row height for free, with no manual midpoint
+// math needed.
+// Same soft-tint convention the old divider row used (ported from EntryPage.jsx's sticky
+// pillar-cell tint — PILLAR_COLORS[pillar] at ~12.5% opacity, opaque-blended over white for a
+// PDF fill) — just confined to this one narrow column now instead of a full-width band, and
+// the pillar's own saturated color is still what the text itself is drawn in.
+// NOTE: a rotated-text variant of this column (top-to-bottom, like a spine label) was tried
+// and reverted per explicit feedback ("that is bad") — a real generated test PDF showed a
+// single-course group with a long pillar name ("Social Science and Professions") forcing that
+// one row to ~98pt tall (vs. a normal ~15pt) to keep the rotated label legible, which read as
+// visually broken rather than an acceptable trade-off. Horizontal, wrapped, vertically-centered
+// text (this version) doesn't have that failure mode — do not reintroduce rotation without a
+// different way to bound a long name's footprint (e.g. a hard truncation/ellipsis rule) that's
+// been visually verified against this exact edge case first.
+function buildPillarCell(pillarName, rowSpan) {
   const color = PILLAR_COLORS[pillarName] || PILLAR_FALLBACK_COLOR;
-  return [{
+  return {
     content: pillarName,
-    colSpan: TOTAL_COLUMN_COUNT,
-    styles: { fillColor: opaquePillarTint(color), textColor: hexToRgb(color), fontStyle: 'bold', halign: 'left', fontSize: 8, cellPadding: 4 },
-  }];
+    rowSpan,
+    styles: {
+      fillColor: opaquePillarTint(color),
+      textColor: hexToRgb(color),
+      fontStyle: 'bold',
+      halign: 'center',
+      valign: 'middle',
+      fontSize: 7,
+    },
+  };
 }
 
-// Builds one table's full body: a pillar divider row followed by that pillar's program rows,
-// repeated per pillar group. datasetKey/baselineKey pick 'friday' or 'thursday' off each
+// Builds one table's full body: every pillar group's program rows, back to back, with NO
+// separate divider row consuming its own vertical slot — group identity now lives in the
+// rowSpanned Pillar cell prepended to just the FIRST row of each group (per rowSpan's own
+// row-array contract: every OTHER row in that span must NOT include an entry for that column
+// at all, matching plain HTML rowspan semantics — confirmed directly against
+// jspdf-autotable's parseSection source, which reads `rawRow[column.index - ...
+// skippedRowForRowSpans]` and expects the array to simply be one shorter on a spanned row).
+// Also returns groupEndRowIndices (a Set of body-array row indices, one per pillar group's
+// LAST row) so drawComparisonTable can draw a thin separating rule under just those rows
+// instead of a full divider row — datasetKey/baselineKey pick 'friday' or 'thursday' off each
 // program object; hasDelta controls whether buildRow formats plain values or value+delta.
 function buildGroupedBody(programs, datasetKey, hasDelta, baselineKey) {
   const groups = groupProgramsByPillar(programs);
   const rows = [];
+  const groupEndRowIndices = new Set();
   groups.forEach(({ pillar, programs: groupPrograms }) => {
-    rows.push(buildPillarDividerRow(pillar));
-    groupPrograms.forEach(p => {
-      rows.push(buildRow(p.courseName, p[datasetKey], p.currentTarget, hasDelta, hasDelta ? p[baselineKey] : null));
+    groupPrograms.forEach((p, i) => {
+      const row = buildRow(p.courseName, p[datasetKey], p.currentTarget, hasDelta, hasDelta ? p[baselineKey] : null);
+      if (i === 0) row.unshift(buildPillarCell(pillar, groupPrograms.length));
+      rows.push(row);
     });
+    groupEndRowIndices.add(rows.length - 1);
   });
-  return rows;
+  return { rows, groupEndRowIndices };
 }
 
 // hasDelta = false for Table 1 (Last Friday): a REAL bug was found here (not a preview-data
@@ -308,7 +347,7 @@ function buildGroupedBody(programs, datasetKey, hasDelta, baselineKey) {
 // ambiguity for Table 2's own now-plain no-change values (see formatWithDelta) whenever one
 // happens to be a negative number — belt-and-suspenders, not redundant, since either fix alone
 // leaves a real gap the other closes.
-function drawComparisonTable(doc, { startY, marginX, head, body, foot, stages, hasDelta }) {
+function drawComparisonTable(doc, { startY, marginX, head, body, foot, stages, hasDelta, groupEndRowIndices }) {
   autoTable(doc, {
     startY,
     head,
@@ -319,14 +358,23 @@ function drawComparisonTable(doc, { startY, marginX, head, body, foot, stages, h
     headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
     footStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold' },
     margin: { left: marginX, right: marginX },
+    columnStyles: { 0: { cellWidth: 65 } }, // narrow, fixed-width Pillar column — everything else keeps its auto width
     didParseCell: (data) => {
-      if (data.column.index === 0) return; // "Program"/"Total" label column — no color override, no delta
+      // Column 0 (Pillar) and 1 (Program/"Total" label) — no header color override, no delta.
+      if (data.column.index === 0 || data.column.index === 1) return;
       if (data.section === 'head') {
         const hex = headerColorForColumnIndex(data.column.index, stages);
         if (!hex) return;
         data.cell.styles.fillColor = hexToRgb(hex);
         data.cell.styles.textColor = 255;
         return;
+      }
+      // Thin separating rule under a pillar group's LAST body row, replacing the old
+      // full-width divider row — every other row keeps the theme's normal thin grid
+      // line (0.1pt, set by the 'grid' theme itself) unchanged; only this row's bottom
+      // border is thickened, and on every column so the line runs the full table width.
+      if (data.section === 'body' && groupEndRowIndices?.has(data.row.index)) {
+        data.cell.styles.lineWidth = { top: 0.1, right: 0.1, bottom: 1.1, left: 0.1 };
       }
       if (!hasDelta) return; // Table 1: never even attempt delta detection, regardless of cell content
       if (data.column.index === TARGET_COLUMN_INDEX) return; // Target: plain value, never a delta badge
@@ -342,7 +390,7 @@ function drawComparisonTable(doc, { startY, marginX, head, body, foot, stages, h
     },
     didDrawCell: (data) => {
       if (!hasDelta) return; // Table 1: never draws a delta, full stop
-      if (data.column.index === 0 || data.column.index === TARGET_COLUMN_INDEX) return;
+      if (data.column.index === 0 || data.column.index === 1 || data.column.index === TARGET_COLUMN_INDEX) return;
       if (data.section !== 'body' && data.section !== 'foot') return;
       const cellText = String(data.cell.raw ?? '');
       const match = cellText.match(DELTA_SPLIT_PATTERN);
@@ -426,7 +474,7 @@ export function generateWeeklyComparisonPdf({ fridayDate, thursdayDate, programs
   doc.text(locationLabel, pageWidth - marginX, y, { align: 'right' });
   y += 22;
 
-  const head = [['Program', ...RAW_STAGE_COLUMNS.map(c => c.name), 'Forecast', 'Variance', 'Target']];
+  const head = [['Pillar', 'Program', ...RAW_STAGE_COLUMNS.map(c => c.name), 'Forecast', 'Variance', 'Target']];
 
   const fridaySummaries   = programs.map(p => p.friday);
   const thursdaySummaries = programs.map(p => p.thursday);
@@ -439,9 +487,13 @@ export function generateWeeklyComparisonPdf({ fridayDate, thursdayDate, programs
   doc.text(`Last Friday — ${fridayDate}`, marginX, y);
   y += 8;
 
-  const fridayBody = buildGroupedBody(programs, 'friday', false, null);
-  const fridayFoot = [buildRow('Total', fridayTotals, targetTotal, false, null)];
-  y = drawComparisonTable(doc, { startY: y + 6, marginX, head, body: fridayBody, foot: fridayFoot, stages, hasDelta: false }) + 24;
+  const { rows: fridayBody, groupEndRowIndices: fridayGroupEnds } = buildGroupedBody(programs, 'friday', false, null);
+  // Leading '' fills the Pillar column's slot for the Total row — the foot section has no
+  // active rowSpan of its own to inherit (parseSection tracks rowSpansLeftForColumn
+  // independently per section), so this row needs an explicit 14th/15th... i.e. every column's
+  // own cell, same as any other row with no rowSpan in play.
+  const fridayFoot = [['', ...buildRow('Total', fridayTotals, targetTotal, false, null)]];
+  y = drawComparisonTable(doc, { startY: y + 6, marginX, head, body: fridayBody, foot: fridayFoot, stages, hasDelta: false, groupEndRowIndices: fridayGroupEnds }) + 24;
 
   // Table 2 always starts on its own page — two 13-column landscape tables plus headings
   // rarely both fit legibly on one A4 landscape page once there's more than a handful of
@@ -455,9 +507,9 @@ export function generateWeeklyComparisonPdf({ fridayDate, thursdayDate, programs
   doc.text(`This Thursday — ${thursdayDate}`, marginX, y);
   y += 10;
 
-  const thursdayBody = buildGroupedBody(programs, 'thursday', true, 'friday');
-  const thursdayFoot = [buildRow('Total', thursdayTotals, targetTotal, true, fridayTotals)];
-  drawComparisonTable(doc, { startY: y + 8, marginX, head, body: thursdayBody, foot: thursdayFoot, stages, hasDelta: true });
+  const { rows: thursdayBody, groupEndRowIndices: thursdayGroupEnds } = buildGroupedBody(programs, 'thursday', true, 'friday');
+  const thursdayFoot = [['', ...buildRow('Total', thursdayTotals, targetTotal, true, fridayTotals)]];
+  drawComparisonTable(doc, { startY: y + 8, marginX, head, body: thursdayBody, foot: thursdayFoot, stages, hasDelta: true, groupEndRowIndices: thursdayGroupEnds });
 
   return Buffer.from(doc.output('arraybuffer'));
 }
