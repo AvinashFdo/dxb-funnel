@@ -604,13 +604,13 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
               <div>
                 <div className="kpi-label">{kpiPrefix}Applications</div>
-                <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Application Received</div>
+                <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Application Received + Approved</div>
               </div>
               <div style={{ color: stageColorByName('Application Received', stages), opacity: 0.8 }}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
               </div>
             </div>
-            <div className="kpi-value" style={{ color: stageColorByName('Application Received', stages) }}>{stagesTotalByNames(['Application Received'])}</div>
+            <div className="kpi-value" style={{ color: stageColorByName('Application Received', stages) }}>{stagesTotalByNames(['Application Received', 'Approved'])}</div>
           </div>
           <div className="kpi-card" style={isMobile ? { gridColumn: 'span 2' } : undefined}>
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>

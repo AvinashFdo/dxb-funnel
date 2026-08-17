@@ -170,6 +170,20 @@ function formatPlain(value) {
   return value === null || value === undefined ? '-' : String(value);
 }
 
+// Ported from EntryPage.jsx's formatStageName — same midpoint-word line-break rule, just
+// returning a plain '\n'-joined string instead of a JSX <br/> fragment, since jspdf-autotable
+// splits header cell content on '\n' itself (same as any other multi-line cell text here).
+// Applied to every stage column header so long names ("Application Received") wrap onto
+// exactly two lines within a fixed column width, instead of relying on autotable's own
+// word-wrap (which would wrap at an arbitrary point, not the same midpoint EntryPage uses).
+function formatStageNamePdf(name) {
+  if (name.length <= 10) return name;
+  const words = name.split(' ');
+  if (words.length === 1) return name;
+  const mid = Math.ceil(words.length / 2);
+  return `${words.slice(0, mid).join(' ')}\n${words.slice(mid).join(' ')}`;
+}
+
 // Appends a "+N"/"-N" badge (rendered as a green/red triangle + number — see
 // drawDeltaTriangle and didDrawCell below) ONLY for an actual increase or decrease. No change
 // at all (delta === 0) renders as a plain unadorned value, identical to Table 1's own plain
@@ -211,33 +225,49 @@ function sumSummaries(summaries) {
   return totals;
 }
 
+// Tail order — Forecast, Target, Removed, Variance — matches Team Entry's own real stage.order
+// (see CLAUDE.md's Deployment status: funnel-stages was backfilled with order 0-12 as
+// ...Enrolled(8), Forecast(9), Target(10), Removed(11), Variance(12)). Removed was previously
+// missing from this PDF entirely (a real bug — buildStageSummary in lambda/index.mjs already
+// summed and returned it, but this file's column list never included it), and the old tail
+// order here (Forecast, Variance, Target) didn't match Team Entry's real order either — both
+// fixed together, since correctly positioning Removed required correcting the tail order too.
 function buildRow(label, summary, currentTarget, hasDelta, baselineSummary) {
   const row = [label];
   RAW_STAGE_COLUMNS.forEach(({ key }) => {
     row.push(hasDelta ? formatWithDelta(summary[key], baselineSummary[key]) : formatPlain(summary[key]));
   });
   row.push(hasDelta ? formatWithDelta(summary.forecast, baselineSummary.forecast) : formatPlain(summary.forecast));
-  row.push(hasDelta ? formatWithDelta(summary.variance, baselineSummary.variance) : formatPlain(summary.variance));
   row.push(formatPlain(currentTarget)); // Target never carries a delta — same current value in both tables
+  row.push(hasDelta ? formatWithDelta(summary.removed, baselineSummary.removed) : formatPlain(summary.removed));
+  row.push(hasDelta ? formatWithDelta(summary.variance, baselineSummary.variance) : formatPlain(summary.variance));
   return row;
 }
 
 // Column index -> header color, for didParseCell below. Index 0 is the new "Pillar" column,
 // index 1 is "Program" (neither gets an override, keeping the default dark-navy header set in
-// headStyles). Indices 2+ line up 1:1 with [...RAW_STAGE_COLUMNS, Forecast, Variance, Target]
-// — the same order buildRow() pushes in, just shifted right by 2 (Pillar + Program) instead of
-// the previous 1 (Program only).
+// headStyles). Indices 2+ line up 1:1 with [...RAW_STAGE_COLUMNS, Forecast, Target, Removed,
+// Variance] — the same order buildRow() pushes in, just shifted right by 2 (Pillar + Program)
+// instead of the previous 1 (Program only). Removed is a real persisted funnel-stages row (like
+// RAW_STAGE_COLUMNS' own entries), so its header color comes from stageColorByName too, not a
+// hardcoded constant like Forecast/Target/Variance (which have no funnel-stages row of their
+// own equivalent in the calculated-Forecast/Variance sense — Target does have a real row, but
+// TARGET_HEADER_COLOR predates this and already matches EntryPage's own Target header color).
 const STAGE_COLUMN_START = 2;
+const FORECAST_COLUMN_INDEX = STAGE_COLUMN_START + RAW_STAGE_COLUMNS.length;
+const TARGET_COLUMN_INDEX   = FORECAST_COLUMN_INDEX + 1; // never gets delta coloring/blanking
+const REMOVED_COLUMN_INDEX  = FORECAST_COLUMN_INDEX + 2;
+const VARIANCE_COLUMN_INDEX = FORECAST_COLUMN_INDEX + 3;
 function headerColorForColumnIndex(colIndex, stages) {
   if (colIndex >= STAGE_COLUMN_START && colIndex < STAGE_COLUMN_START + RAW_STAGE_COLUMNS.length) {
     return stageColorByName(RAW_STAGE_COLUMNS[colIndex - STAGE_COLUMN_START].name, stages);
   }
-  if (colIndex === STAGE_COLUMN_START + RAW_STAGE_COLUMNS.length) return FORECAST_HEADER_COLOR;
-  if (colIndex === STAGE_COLUMN_START + RAW_STAGE_COLUMNS.length + 1) return VARIANCE_HEADER_COLOR;
-  if (colIndex === STAGE_COLUMN_START + RAW_STAGE_COLUMNS.length + 2) return TARGET_HEADER_COLOR;
+  if (colIndex === FORECAST_COLUMN_INDEX) return FORECAST_HEADER_COLOR;
+  if (colIndex === TARGET_COLUMN_INDEX) return TARGET_HEADER_COLOR;
+  if (colIndex === REMOVED_COLUMN_INDEX) return stageColorByName('Removed', stages);
+  if (colIndex === VARIANCE_COLUMN_INDEX) return VARIANCE_HEADER_COLOR;
   return null;
 }
-const TARGET_COLUMN_INDEX = STAGE_COLUMN_START + RAW_STAGE_COLUMNS.length + 2; // never gets delta coloring/blanking
 
 // Groups programs by pillar (PILLAR_LIST order — Aviation, Built Environment, Tech, Business,
 // Social Science and Professions, same order src/constants.js's PILLAR_LIST/Object.keys(PILLARS)
@@ -347,6 +377,23 @@ function buildGroupedBody(programs, datasetKey, hasDelta, baselineKey) {
 // ambiguity for Table 2's own now-plain no-change values (see formatWithDelta) whenever one
 // happens to be a negative number — belt-and-suspenders, not redundant, since either fix alone
 // leaves a real gap the other closes.
+// Every stage column (Inquiry..Enrolled, Forecast, Target, Removed, Variance) shares this one
+// fixed width, matching Team Entry's own convention of a uniform stage-column width — before
+// this, autotable's default content-based sizing produced visibly uneven column widths (some
+// stretched wide for a longer header, some cramped). A long header ("Application Received")
+// wraps to 2 lines within this fixed width via formatStageNamePdf's midpoint-word break rather
+// than autotable's own arbitrary word-wrap. Pillar keeps its own narrower fixed width; Program
+// is left as the sole 'auto' column so it absorbs whatever width remains.
+const STAGE_COLUMN_WIDTH = 46;
+const LAST_STAGE_COLUMN_INDEX = VARIANCE_COLUMN_INDEX;
+function buildColumnStyles() {
+  const styles = { 0: { cellWidth: 65 } };
+  for (let i = STAGE_COLUMN_START; i <= LAST_STAGE_COLUMN_INDEX; i++) {
+    styles[i] = { cellWidth: STAGE_COLUMN_WIDTH };
+  }
+  return styles;
+}
+
 function drawComparisonTable(doc, { startY, marginX, head, body, foot, stages, hasDelta, groupEndRowIndices }) {
   autoTable(doc, {
     startY,
@@ -358,7 +405,7 @@ function drawComparisonTable(doc, { startY, marginX, head, body, foot, stages, h
     headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
     footStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold' },
     margin: { left: marginX, right: marginX },
-    columnStyles: { 0: { cellWidth: 65 } }, // narrow, fixed-width Pillar column — everything else keeps its auto width
+    columnStyles: buildColumnStyles(), // narrow fixed Pillar column + uniform fixed stage-column width — Program column left auto
     didParseCell: (data) => {
       // Column 0 (Pillar) and 1 (Program/"Total" label) — no header color override, no delta.
       if (data.column.index === 0 || data.column.index === 1) return;
@@ -474,7 +521,8 @@ export function generateWeeklyComparisonPdf({ fridayDate, thursdayDate, programs
   doc.text(locationLabel, pageWidth - marginX, y, { align: 'right' });
   y += 22;
 
-  const head = [['Pillar', 'Program', ...RAW_STAGE_COLUMNS.map(c => c.name), 'Forecast', 'Variance', 'Target']];
+  const stageHeaderNames = [...RAW_STAGE_COLUMNS.map(c => c.name), 'Forecast', 'Target', 'Removed', 'Variance'];
+  const head = [['Pillar', 'Program', ...stageHeaderNames.map(formatStageNamePdf)]];
 
   const fridaySummaries   = programs.map(p => p.friday);
   const thursdaySummaries = programs.map(p => p.thursday);
