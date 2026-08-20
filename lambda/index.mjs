@@ -31,7 +31,7 @@ const AZURE_CLIENT_SECRET = process.env.AZURE_CLIENT_SECRET;
 // per this step's own design choice, so it's trivially easy to find and edit without a
 // Lambda console/env-var change — see CLAUDE.md flag/TODO this before Step 4 (the
 // EventBridge schedule) ships anywhere near production.
-const WEEKLY_REPORT_RECIPIENTS = ['tech2@nexteducationgroup.com'];
+const WEEKLY_REPORT_RECIPIENTS = ['tech2@nexteducationgroup.com', 'kumudu@nexteducationgroup.com'];
 
 const headers = {
   'Content-Type': 'application/json',
