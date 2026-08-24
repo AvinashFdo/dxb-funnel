@@ -350,12 +350,15 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
     : null;
 
   // Changing location resets Member/Pillar/Program back to "All" — same pattern
-  // onTeamMemberFilter already uses when a higher-level filter changes. IMPORTANT:
-  // onTeamMemberFilter(null) is App.jsx's own inline wrapper, which itself resets
-  // teamSelectedLocation to null as a side effect (its own "clear course/pillar/location
-  // together" behavior when a member is picked/cleared) — so onTeamLocationFilter must be
-  // called LAST here, or that wrapper's internal reset silently overwrites the location we
-  // just set back to null within the same synchronous click handler.
+  // onTeamMemberFilter already uses when a higher-level filter changes. onTeamLocationFilter
+  // is called last purely for readability (resets first, new selection last) — it no longer
+  // matters for correctness: App.jsx's onTeamMemberFilter(null) wrapper used to ALSO reset
+  // teamSelectedLocation to null as a side effect, which would have silently clobbered the
+  // location set here if this call order were reversed. That side effect was removed (a real
+  // bug — it broke viewing a multi-location member's numbers scoped to one location, since
+  // picking the member always reset the location switcher back to "All Locations") — location
+  // now only ever changes via its own dedicated switcher, never as a side effect of picking a
+  // member. See CLAUDE.md if this history needs revisiting.
   const handleLocationChange = (locationId) => {
     onTeamMemberFilter(null);
     onTeamPillarFilter(null);
@@ -420,7 +423,9 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
                 switcher — deliberately sits separate from the Member/Pillar/Program row
                 below, rather than as a peer dropdown among them. Picking a location resets
                 those three back to "All" (handleLocationChange), same as onTeamMemberFilter
-                already does for course+pillar when a member is picked. */}
+                already does for course+pillar when a member is picked — but, unlike
+                onTeamMemberFilter, picking a member never resets location back the other way
+                (see handleLocationChange's own comment for why that mattered as a real bug). */}
             <button
               className="btn btn-secondary btn-sm"
               onClick={() => setLocationModalOpen(true)}
