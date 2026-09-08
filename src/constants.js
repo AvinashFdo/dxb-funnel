@@ -122,6 +122,13 @@ export const ADMIN_EMAILS = [
   'avinash@nexteducationgroup.com',
 ];
 
+export const ALLOWED_TENANT_IDS = [
+  'a7cf7fea-aba1-434b-bb71-a2dba8ee2cfc', // NEXT (nexteducationgroup.com)
+  '68b3ba5d-fab9-4be9-af7a-d2032800fd0b', // NEXT Campus (next.lk)
+];
+
+export const ALLOWED_DOMAINS = ['nexteducationgroup.com', 'next.lk'];
+
 // sessionStorage key App.jsx uses to persist currentPage across a refresh (not a new login
 // session — sessionStorage clears on tab/browser close, and App.jsx's sign-out handler
 // clears it explicitly too, so a different person signing in on the same browser never

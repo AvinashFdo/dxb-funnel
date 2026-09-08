@@ -56,7 +56,7 @@ export default function LoginPage({ error }) {
           Sign in with Microsoft
         </button>
         <p style={{ fontSize: 11, color: '#94A3B8', marginTop: 24 }}>
-          Only @nexteducationgroup.com accounts are permitted
+          Only @nexteducationgroup.com and @next.lk accounts are permitted
         </p>
       </div>
     </div>

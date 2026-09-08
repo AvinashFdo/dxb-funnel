@@ -1,5 +1,5 @@
 ﻿import { useState, useEffect, useRef } from 'react';
-import { PILLAR_LIST, PILLAR_COLORS } from '../constants';
+import { PILLAR_LIST, PILLAR_COLORS, ALLOWED_DOMAINS } from '../constants';
 import { getUsers, addUser, updateUser, deleteUser, getSetting, putSetting, getBranches, addBranch, updateBranch, deleteBranch, getCourseBranches, setCourseBranch, sendWeeklyReport } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
@@ -18,7 +18,7 @@ function avatarColor(name) {
   return AVATAR_PALETTE[h % AVATAR_PALETTE.length];
 }
 
-const EMPTY_FORM = { name: '', emailPrefix: '', role: 'user', branchIds: [], coursesByBranch: {} };
+const EMPTY_FORM = { name: '', emailPrefix: '', emailDomain: ALLOWED_DOMAINS[0], role: 'user', branchIds: [], coursesByBranch: {} };
 
 // Point 4 decision: unchecking a location discards its already-selected courses from coursesByBranch.
 // Flip to `false` to preserve them instead (kept in the object, unused, in case the location gets re-checked later).
@@ -330,10 +330,10 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
 
   // ── Add user ────────────────────────────────────────────────────────────────
   const handleAdd = async () => {
-    const { name, emailPrefix, role, branchIds, coursesByBranch } = addForm;
+    const { name, emailPrefix, emailDomain, role, branchIds, coursesByBranch } = addForm;
     if (!name.trim() || !emailPrefix.trim()) return flash('error', 'Name and email are required');
     if (!branchIds || branchIds.length === 0) return flash('error', 'Please select a location.');
-    const email = `${emailPrefix.trim().toLowerCase()}@nexteducationgroup.com`;
+    const email = `${emailPrefix.trim().toLowerCase()}@${emailDomain || ALLOWED_DOMAINS[0]}`;
     if (users.find(u => u.email === email)) return flash('error', 'User already exists');
     try {
       await addUser({ name: name.trim(), email, role, branchIds, coursesByBranch, disabled: false });
@@ -347,8 +347,17 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
   // ── Edit user ───────────────────────────────────────────────────────────────
   const startEdit = (u) => {
     setEdit(u.email);
+    // Split on '@' rather than replacing a hardcoded domain string — a user's real email may
+    // be on EITHER allowed domain now, and stripping the wrong hardcoded suffix would silently
+    // corrupt the prefix (e.g. leave a trailing "@next.lk" attached to the prefix) for anyone
+    // not on nexteducationgroup.com. Falls back to the first allowed domain only in the
+    // defensive case of a malformed/unrecognized domain, so the dropdown always has a valid
+    // selection.
+    const [rawPrefix, rawDomain] = u.email.split('@');
+    const matchedDomain = ALLOWED_DOMAINS.includes(rawDomain) ? rawDomain : ALLOWED_DOMAINS[0];
     setEditForm({
-      emailPrefix: u.email.replace('@nexteducationgroup.com', ''),
+      emailPrefix: rawPrefix,
+      emailDomain: matchedDomain,
       name: u.name,
       role: u.role,
       coursesByBranch: u.coursesByBranch || {},
@@ -360,8 +369,8 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
   const handleUpdate = async () => {
     if (!editForm.branchIds || editForm.branchIds.length === 0) return flash('error', 'Please select a location.');
     try {
-      const { emailPrefix, ...rest } = editForm;
-      const newEmail = (emailPrefix || '').trim().toLowerCase() + '@nexteducationgroup.com';
+      const { emailPrefix, emailDomain, ...rest } = editForm;
+      const newEmail = (emailPrefix || '').trim().toLowerCase() + '@' + (emailDomain || ALLOWED_DOMAINS[0]);
       const payload = { ...rest };
       if (newEmail !== editEmail) payload.email = newEmail;
       await updateUser(editEmail, payload);
@@ -740,9 +749,15 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                             onChange={e => setEditForm(f => ({ ...f, emailPrefix: e.target.value }))}
                             placeholder="email.prefix"
                           />
-                          <span style={{ color: 'var(--text3)', fontSize: 12, whiteSpace: 'nowrap' }}>
-                            @nexteducationgroup.com
-                          </span>
+                          <span style={{ color: 'var(--text3)', fontSize: 12 }}>@</span>
+                          <select
+                            className="form-input"
+                            style={{ width: 'auto' }}
+                            value={editForm.emailDomain || ALLOWED_DOMAINS[0]}
+                            onChange={e => setEditForm(f => ({ ...f, emailDomain: e.target.value }))}
+                          >
+                            {ALLOWED_DOMAINS.map(d => <option key={d} value={d}>{d}</option>)}
+                          </select>
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: 8 }}>
@@ -1095,9 +1110,15 @@ export default function AdminPage({ appUser, courses, refreshAppUser }) {
                     placeholder="john.smith"
                     style={{ flex: 1 }}
                   />
-                  <span style={{ color: 'var(--text3)', fontSize: 12, whiteSpace: 'nowrap' }}>
-                    @nexteducationgroup.com
-                  </span>
+                  <span style={{ color: 'var(--text3)', fontSize: 12 }}>@</span>
+                  <select
+                    className="form-input"
+                    style={{ width: 'auto' }}
+                    value={addForm.emailDomain || ALLOWED_DOMAINS[0]}
+                    onChange={e => setAddForm(f => ({ ...f, emailDomain: e.target.value }))}
+                  >
+                    {ALLOWED_DOMAINS.map(d => <option key={d} value={d}>{d}</option>)}
+                  </select>
                 </div>
               </div>
               <div className="form-group">

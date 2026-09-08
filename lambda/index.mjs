@@ -200,14 +200,20 @@ export const handler = async (event) => {
       if (method === 'GET') return await getSnapshots(email, startDate, endDate, intake);
     }
 
-    // ── Admin / dev-testing tooling ──────────────────────────────────────────────
-    // TEMPORARY, MANUAL-TRIGGER-ONLY: lets an admin fire sendWeeklyComparisonReport() on
-    // demand for testing, separate from the real EventBridge-scheduled path. Sends to
-    // WEEKLY_REPORT_RECIPIENTS (see that constant's own comment near the top of this file).
-    // No auth/role check — matches this file's existing convention (no endpoint here does its
-    // own auth/role gating; the frontend is the only access-control layer today). Same "remove
-    // or gate before this is permanent surface area" caveat as any other endpoint here, doubly
-    // so since this one sends a real email with attachments on every call.
+    // ── Admin tooling ─────────────────────────────────────────────────────────────
+    // Manual trigger for sendWeeklyComparisonReport(), called by AdminPage's "Send Now"
+    // button. Sends to WEEKLY_REPORT_RECIPIENTS (see that constant's own comment near the
+    // top of this file). DELIBERATELY left with NO auth/role check — a final decision made
+    // this session, not a "temporary" gap to close later. Reasoning: only admins are meant
+    // to trigger this (via the AdminPage button); actually misusing the raw endpoint
+    // directly would require someone to (a) know the API Gateway URL and (b) have enough
+    // technical knowledge to construct a manual HTTP request to it — neither is realistic
+    // given the current user base (a small team, ~15 people, none with that level of
+    // technical capability or motivation). This is a deliberate, assessed risk decision —
+    // reassess it if the user base grows or changes in technical sophistication, or if this
+    // app is ever deployed for a different organization with a different risk profile. See
+    // CLAUDE.md's "KNOWN, DELIBERATE LIMITATION — no backend authorization at all" note for
+    // the broader context this decision sits within.
     if (path === '/admin/send-weekly-report') {
       if (method === 'POST') return ok(await sendWeeklyComparisonReport());
     }

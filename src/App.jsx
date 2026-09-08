@@ -3,7 +3,7 @@ import { useMsal, useIsAuthenticated, MsalProvider } from '@azure/msal-react';
 import { InteractionStatus, PublicClientApplication } from '@azure/msal-browser';
 import { msalConfig } from './auth/authConfig';
 import { getUsers, getStages, getCourses, getTargets, getSetting, getBranches } from './api';
-import { STAGES as DEFAULT_STAGES, ADMIN_EMAILS, CURRENT_PAGE_STORAGE_KEY } from './constants';
+import { STAGES as DEFAULT_STAGES, ADMIN_EMAILS, ALLOWED_TENANT_IDS, CURRENT_PAGE_STORAGE_KEY } from './constants';
 import { useIsMobile } from './hooks/useIsMobile';
 
 import LoginPage   from './components/LoginPage';
@@ -274,6 +274,13 @@ function App() {
     const email = accounts[0]?.username?.toLowerCase();
     console.log('[DXB] Signed-in email:', email, '| ADMIN_EMAILS:', ADMIN_EMAILS);
     if (!email) return;
+
+    const tenantId = accounts[0]?.idTokenClaims?.tid;
+    if (!tenantId || !ALLOWED_TENANT_IDS.includes(tenantId)) {
+      setAccessDenied(true);
+      setUserLoading(false);
+      return;
+    }
 
     const isHardcodedAdmin = ADMIN_EMAILS.some(a => a.toLowerCase() === email);
 
