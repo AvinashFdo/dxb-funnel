@@ -611,7 +611,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
           <div className="kpi-card">
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
               <div>
-                <div className="kpi-label">{kpiPrefix}Prospects</div>
+                <div className="kpi-label">{kpiPrefix}Hot Prospects</div>
                 <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 500, marginTop: 2, textTransform: 'none', letterSpacing: 0 }}>Hot Prospect + Application Sent</div>
               </div>
               <div style={{ color: stageColorByName('Application Sent', stages), opacity: 0.8 }}>

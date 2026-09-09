@@ -694,7 +694,7 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
           <KpiCard
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>}
             value={stagesTotalByNames(['Hot Prospect', 'Application Sent'])}
-            label="Prospects"
+            label="Hot Prospects"
             subtitle="Hot Prospect + Application Sent"
             color={stageColorByName('Application Sent', stages)}
           />
