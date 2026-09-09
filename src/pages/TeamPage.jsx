@@ -323,7 +323,22 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
       return relevantCourses.reduce((a, c) => a + getCourseTargetForEmail(targets, c.id, teamSelectedLocation, email), 0);
     })();
     return { email, name, enr, inq, leadConnected, memberTarget };
-  });
+  })
+    // Default-view-only filter: hide a person with NO data across any of their courses AND
+    // NO target set anywhere — same hasData||hasTarget pattern already used for the course-
+    // breakdown filters above (mode 1's memberCourses, mode 2's courseMembers), just OR'd
+    // across every filteredCourse for this person instead of checked one course at a time.
+    // Someone with a real target but zero entered data must still show (that's the whole
+    // point of building this roster from activeUserEmails instead of teamEntries — see the
+    // comment above) — only a person with BOTH nothing entered AND no target anywhere is
+    // dropped here.
+    .filter(m => {
+      const hasData = filteredCourses.some(c =>
+        Object.values(getCourseStageMap(teamEntries[m.email]?.payload || {}, c.name, teamSelectedLocation)).some(v => v > 0)
+      );
+      const hasTarget = filteredCourses.some(c => getCourseTargetForEmail(targets, c.id, teamSelectedLocation, m.email) > 0);
+      return hasData || hasTarget;
+    });
 
   const visibleMembers = teamSelectedPillar
     ? members.filter(m => {
