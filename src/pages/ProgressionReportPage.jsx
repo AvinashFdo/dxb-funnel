@@ -541,9 +541,17 @@ export default function ProgressionReportPage({ appUser, courses, stages, target
 
   useEffect(() => {
     // Any active user of any role — matches captureSnapshots()' filter (the real
-    // gate is "has entry data for this intake", not "is a BD rep role").
+    // gate is "has entry data for this intake", not "is a BD rep role"). ALSO excludes
+    // anyone with no course assignment at all (Object.values(coursesByBranch).flat().length
+    // === 0) — in practice an admin/manager who was never assigned to any program/location.
+    // This is a distinct check from the recent TeamPage Member Summary fix: that one was
+    // about missing DATA/TARGET for someone with a real assignment; this is about there
+    // being no assignment to report on in the first place, so there's nothing this page
+    // could ever meaningfully show for them regardless of data/target state.
     getUsers()
-      .then(res => setReps((res || []).filter(u => !u.disabled)))
+      .then(res => setReps((res || []).filter(u =>
+        !u.disabled && Object.values(u.coursesByBranch || {}).flat().length > 0
+      )))
       .catch(() => setReps([]));
   }, []);
 
