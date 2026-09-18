@@ -19,11 +19,17 @@ const TARGETS_TABLE  = process.env.TARGETS_TABLE  || 'funnel-targets';
 const BRANCHES_TABLE       = process.env.BRANCHES_TABLE       || 'funnel-branches';
 const COURSE_BRANCHES_TABLE = process.env.COURSE_BRANCHES_TABLE || 'funnel-course-branches';
 const SNAPSHOTS_TABLE = process.env.SNAPSHOTS_TABLE || 'funnel-snapshots';
+// DEV ONLY for now (see syncHubspotInquiries below) — follows the same no-suffix/PROD-shaped
+// fallback convention as every other *_TABLE constant above (CLAUDE.md flags this exact
+// mistake as a real bug caught once already for BRANCHES_TABLE/COURSE_BRANCHES_TABLE/
+// SNAPSHOTS_TABLE — never hardcode a "-dev" suffix into a fallback default).
+const HUBSPOT_INQUIRIES_TABLE = process.env.HUBSPOT_INQUIRIES_TABLE || 'funnel-hubspot-inquiries';
 
 const MAIL_SENDER        = process.env.MAIL_SENDER;
 const AZURE_TENANT_ID    = process.env.AZURE_TENANT_ID;
 const AZURE_CLIENT_ID    = process.env.AZURE_CLIENT_ID;
 const AZURE_CLIENT_SECRET = process.env.AZURE_CLIENT_SECRET;
+const HUBSPOT_ACCESS_TOKEN = process.env.HUBSPOT_ACCESS_TOKEN;
 
 // TEMPORARY test recipient for the Weekly Progression Report (Step 3) — swap in the real
 // Chairman/CEO/BD Manager addresses once the report's actual output has been confirmed
@@ -81,6 +87,17 @@ export const handler = async (event) => {
       return await sendWeeklyComparisonReport();
     } catch (e) {
       console.error('sendWeeklyComparisonReport failed:', e);
+      return { success: false, error: e.message };
+    }
+  }
+
+  // DEV ONLY (see syncHubspotInquiries's own comment) — no EventBridge schedule created for
+  // this yet; callable only via a manual { task: "syncHubspotInquiries" } invocation.
+  if (event.task === 'syncHubspotInquiries') {
+    try {
+      return await syncHubspotInquiries();
+    } catch (e) {
+      console.error('syncHubspotInquiries failed:', e);
       return { success: false, error: e.message };
     }
   }
@@ -198,6 +215,12 @@ export const handler = async (event) => {
     if (path === '/snapshots') {
       const { email, startDate, endDate, intake } = event.queryStringParameters || {};
       if (method === 'GET') return await getSnapshots(email, startDate, endDate, intake);
+    }
+
+    // ── HubSpot Inquiries (DEV ONLY) ──────────────────────────────────────────────
+    if (path === '/hubspot-inquiries') {
+      const { from, to, course } = event.queryStringParameters || {};
+      if (method === 'GET') return await getHubspotInquiries(from, to, course);
     }
 
     // ── Admin tooling ─────────────────────────────────────────────────────────────
@@ -774,6 +797,31 @@ async function getSnapshots(email, startDate, endDate, intake) {
   return ok(items);
 }
 
+// ── HubSpot Inquiries handlers (DEV ONLY — see syncHubspotInquiries's own header comment) ──
+// One item per HubSpot CONTACT (not pre-aggregated counter rows anymore — see
+// syncHubspotInquiries's own header comment for why): { pk: "contact#<hubspotContactId>",
+// hubspotContactId, course, socialSource, rep, date, lastModifiedAt, syncedAt }. This handler
+// filters against course/date — both unchanged top-level field names from the old shape, so
+// the from/to/course filter logic below needed no changes when the item shape moved to
+// per-contact; pk itself is never parsed here either way. No sort key and no GSI exist on this
+// table, so date-range/course filtering can't be done via a Query — same Scan-then-filter shape
+// as getSnapshots/getTargets above. All three params are OPTIONAL (deliberately — date-range
+// filtering happens at VIEW time, not sync time, so "no filter, return everything" must be a
+// normal, supported case, not just narrow ranges) — so, unlike getSnapshots' required `email`,
+// there's no FilterExpression condition here at all; from/to/course are applied in-memory after
+// an unconditional Scan, matching getSnapshots' own optional startDate/endDate/intake filters
+// exactly. Returns raw per-contact items, unaggregated — grouping/aggregation (by source, by
+// rep, etc.) is the frontend's job, same as before; this endpoint does not aggregate server-side.
+async function getHubspotInquiries(from, to, course) {
+  const res = await ddb.send(new ScanCommand({ TableName: HUBSPOT_INQUIRIES_TABLE }));
+  let items = res.Items || [];
+  if (from)   items = items.filter(i => i.date >= from);
+  if (to)     items = items.filter(i => i.date <= to);
+  if (course) items = items.filter(i => i.course === course);
+  items.sort((a, b) => a.date.localeCompare(b.date));
+  return ok(items);
+}
+
 // ── Weekly comparison report ──────────────────────────────────────────────────
 // Step 1 of the Weekly Progression Report feature (Friday funnel meeting):
 // aggregation only — no PDF/email/schedule yet. Structurally different from
@@ -1282,4 +1330,178 @@ async function captureSnapshots() {
   }
 
   return { success: true, captured, total: users.length };
+}
+
+// ── HubSpot inquiry sync (DEV ONLY — see CLAUDE.md before ever pointing this at prod) ────
+// Syncs HubSpot contact data into HUBSPOT_INQUIRIES_TABLE for the new "Inquiry Sources"
+// dashboard view (by course/source/rep). Returns a plain { success, ... } object, same
+// convention as captureSnapshots/sendWeeklyComparisonReport above (no ok()/err() HTTP
+// wrapper — this isn't an HTTP endpoint handler). Unlike captureSnapshots (which lets
+// errors propagate to the router's own try/catch), this wraps its ENTIRE body in try/catch
+// itself: it isn't wired into the router yet (called directly for manual testing per this
+// step's own scope), and it makes external HTTP calls to HubSpot's API that can fail for
+// reasons entirely outside AWS/this Lambda's control, so it needs to be safe to call on its
+// own without an external try/catch to lean on.
+//
+// Watermark-based incremental sync: settings#hubspot-last-sync (dxb-funnel-dev table, same
+// getSetting()/pk: settings#<key> convention as current-intake/email-reminders above) stores
+// the raw ISO lastmodifieddate string of the most recently processed HubSpot contact (NOT
+// createdate anymore — see below for why). Missing/null means "process everything" (first
+// run). HubSpot's lastmodifieddate is a datetime-typed property — the CRM Search API's GT
+// filter needs it as epoch milliseconds, not the ISO string itself, so the stored watermark is
+// converted only at filter-build time; the STORED value stays the original ISO string, for
+// readability if inspected directly via GET /settings/hubspot-last-sync.
+//
+// Watermark field changed from createdate to lastmodifieddate (this session): a
+// createdate-based watermark can NEVER pick up a contact whose fields were edited after
+// creation (e.g. an empty social_source filled in later) — the contact simply falls before the
+// watermark forever, even though its data changed. Combined with one-row-per-contact storage
+// below (a clean PutCommand overwrite, not an ADD count :inc), re-processing an
+// already-synced contact is now safe and correct — an update to that contact's data replaces
+// its stored row rather than double-counting it.
+//
+// Owners API is called exactly ONCE per run (never per-contact) to build an in-memory
+// ownerId -> name map — same "don't call an API per-row" discipline as getGraphToken() being
+// fetched once per sendReminders() run, not once per user.
+async function syncHubspotInquiries() {
+  try {
+    if (!HUBSPOT_ACCESS_TOKEN) {
+      console.error('HUBSPOT_ACCESS_TOKEN not set - skipping HubSpot inquiry sync');
+      return { success: false, error: 'HUBSPOT_ACCESS_TOKEN not set' };
+    }
+    const hubspotHeaders = {
+      Authorization: `Bearer ${HUBSPOT_ACCESS_TOKEN}`,
+      'Content-Type': 'application/json',
+    };
+
+    const watermarkSetting = await getSetting('hubspot-last-sync');
+    const watermark = watermarkSetting?.value || null;
+
+    // 1) Owners API, once per run.
+    const ownerById = new Map();
+    {
+      let after;
+      do {
+        const url = new URL('https://api.hubapi.com/crm/v3/owners');
+        url.searchParams.set('limit', '100');
+        if (after) url.searchParams.set('after', after);
+        const res = await fetch(url, { headers: hubspotHeaders });
+        if (!res.ok) throw new Error(`HubSpot Owners API failed: ${res.status} ${await res.text()}`);
+        const data = await res.json();
+        (data.results || []).forEach(o => {
+          // Explicit override: arshaaq@nexteducationgroup.com's HubSpot owner seat is named
+          // "London Met by NEXT" in the Owners API (a shared/branded seat label, not this
+          // person's real name — confirmed via a real cross-check investigation this
+          // session) and shows up as "Arshaaq Ousmand" in the separately-typed `bd` field on
+          // individual contacts. Neither matches this person's display name in the funnel
+          // app's own user list, which is "Agents" — so this override is applied here, once,
+          // at map-build time, rather than duplicated at every place a rep name is read.
+          // Deliberately overrides even a contact's own `bd` value for this one owner (see
+          // the rep-resolution line below, which checks this BEFORE falling back to `bd`) —
+          // confirmed as the intended scope, not just the ownerId-fallback case.
+          if ((o.email || '').toLowerCase() === 'arshaaq@nexteducationgroup.com') {
+            ownerById.set(String(o.id), 'Agents');
+            return;
+          }
+          const name = [o.firstName, o.lastName].filter(Boolean).join(' ');
+          if (name) ownerById.set(String(o.id), name);
+        });
+        after = data.paging?.next?.after;
+      } while (after);
+    }
+
+    // 2)-4) Contacts Search API, paginated, ascending by lastmodifieddate, filtered strictly
+    // after the watermark (if any) — then write ONE ROW PER CONTACT (keyed by hubspotContactId)
+    // via a plain PutCommand overwrite, never an atomic counter. This makes re-processing an
+    // already-synced contact (e.g. because it was edited after creation, which is exactly what
+    // a lastmodifieddate-based watermark is meant to catch) safe by construction: the new write
+    // simply replaces the old row wholesale, with no stale leftover fields and no risk of
+    // double-counting anything, since there is no counter to double-increment anymore.
+    const properties = ['course', 'social_source', 'bd', 'hubspot_owner_id', 'createdate', 'lastmodifieddate'];
+    const filterGroups = watermark
+      ? [{ filters: [{ propertyName: 'lastmodifieddate', operator: 'GT', value: String(new Date(watermark).getTime()) }] }]
+      : [];
+
+    let processed = 0;
+    let latestModifiedDate = watermark;
+    let after;
+    do {
+      const res = await fetch('https://api.hubapi.com/crm/v3/objects/contacts/search', {
+        method: 'POST',
+        headers: hubspotHeaders,
+        body: JSON.stringify({
+          limit: 100,
+          sorts: [{ propertyName: 'lastmodifieddate', direction: 'ASCENDING' }],
+          properties,
+          filterGroups,
+          ...(after ? { after } : {}),
+        }),
+      });
+      if (!res.ok) throw new Error(`HubSpot contacts search failed: ${res.status} ${await res.text()}`);
+      const data = await res.json();
+      const contacts = data.results || [];
+
+      for (const contact of contacts) {
+        const p = contact.properties || {};
+        const course = p.course || 'Unknown';
+        const socialSource = p.social_source || 'Unknown';
+        // Resolve the owner name first (not last) so the "Agents" override above can win
+        // even when `bd` is separately filled in as "Arshaaq Ousmand" for this contact —
+        // confirmed as the intended scope for this one owner, not just the ownerId-fallback
+        // case. Every other owner falls through to the normal bd-first order unaffected.
+        const resolvedOwnerName = ownerById.get(p.hubspot_owner_id);
+        const rep = resolvedOwnerName === 'Agents' ? 'Agents' : (p.bd || resolvedOwnerName || 'Unknown');
+        const createdate = p.createdate;
+        const date = createdate ? createdate.slice(0, 10) : 'Unknown';
+        const lastmodifieddate = p.lastmodifieddate;
+        // contact.id is a TOP-LEVEL field on each Search API result, not inside .properties —
+        // returned automatically on every result regardless of what's in the `properties`
+        // array requested above (confirmed against HubSpot's own API response shape).
+        const pk = `contact#${contact.id}`;
+
+        await ddb.send(new PutCommand({
+          TableName: HUBSPOT_INQUIRIES_TABLE,
+          Item: {
+            pk,
+            hubspotContactId: contact.id,
+            course,
+            socialSource,
+            rep,
+            date,
+            lastModifiedAt: lastmodifieddate ? new Date(lastmodifieddate).toISOString() : null,
+            syncedAt: new Date().toISOString(),
+          },
+        }));
+        processed++;
+        if (lastmodifieddate && (!latestModifiedDate || lastmodifieddate > latestModifiedDate)) latestModifiedDate = lastmodifieddate;
+      }
+
+      // 5) Advance the watermark after EACH successfully-processed page — not per-contact
+      // (would be excessive writes), but deliberately NOT only once at the very end either.
+      // If the function fails/throws on some LATER page (timeout, a HubSpot API error, etc.),
+      // every EARLIER page has already moved the watermark past its own contacts, so a retry
+      // naturally resumes from the failed page onward — it never re-fetches contacts from
+      // pages that already succeeded. Re-fetching a contact more than once is harmless now
+      // regardless (a PutCommand overwrite, not a counter), but advancing per-page still avoids
+      // needless re-work on retry. Only writes when this page actually had contacts to advance
+      // past — an empty page must never overwrite a real watermark with a no-op.
+      if (contacts.length > 0 && latestModifiedDate) {
+        await ddb.send(new PutCommand({
+          TableName: DATA_TABLE,
+          Item: {
+            pk: 'settings#hubspot-last-sync',
+            value: latestModifiedDate,
+            updatedAt: new Date().toISOString(),
+          },
+        }));
+      }
+
+      after = data.paging?.next?.after;
+    } while (after);
+
+    return { success: true, processed, skipped: false };
+  } catch (e) {
+    console.error('syncHubspotInquiries error:', e);
+    return { success: false, error: e.message };
+  }
 }

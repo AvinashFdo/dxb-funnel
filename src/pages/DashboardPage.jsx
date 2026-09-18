@@ -50,7 +50,7 @@ function achColor(pct) {
 
 const EXCLUDED_FROM_FUNNEL = ['Forecast', 'Target', 'Removed', 'Variance'];
 
-function KpiCard({ icon, value, label, subtitle, color, target, style }) {
+export function KpiCard({ icon, value, label, subtitle, color, target, style }) {
   return (
     <div className="kpi-card" style={style}>
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>

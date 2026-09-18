@@ -29,6 +29,7 @@ export default function SubBar({ currentPage, onNavigate, appUser, intake, onExp
     ...((appUser?.role === 'admin' || appUser?.role === 'manager') ? [
       { id: 'team',        label: 'Team Dashboard' },
       { id: 'progression', label: 'Progression' },
+      { id: 'inquiry-sources', label: 'Inquiry Sources' },
     ] : []),
   ];
 
@@ -61,7 +62,11 @@ export default function SubBar({ currentPage, onNavigate, appUser, intake, onExp
     </div>
   );
 
-  const intakeRow = (
+  // Hidden only on Inquiry Sources (its own course/date-range filters make the shared
+  // intake selector redundant there) — a narrower, separate condition from the
+  // currentPage === 'admin' early-return bail above, which hides the whole SubBar and
+  // stays untouched. Every other page keeps showing the intake selector as before.
+  const intakeRow = currentPage === 'inquiry-sources' ? null : (
     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
       <span style={{
         fontSize: 10,

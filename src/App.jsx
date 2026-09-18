@@ -13,6 +13,7 @@ import EntryPage   from './pages/EntryPage';
 import DashboardPage from './pages/DashboardPage';
 import TeamPage    from './pages/TeamPage';
 import ProgressionReportPage from './pages/ProgressionReportPage';
+import InquirySourcesPage from './pages/InquirySourcesPage';
 import AdminPage   from './pages/AdminPage';
 
 // ── MSAL instance (created once outside React) ───────────────────────────────
@@ -34,7 +35,7 @@ function isPageAccessible(page, user, viewMode) {
     ? 'user'
     : user.role;
   if (page === 'dashboard') return effectiveRole === 'user';
-  if (page === 'team' || page === 'progression') return effectiveRole === 'admin' || effectiveRole === 'manager';
+  if (page === 'team' || page === 'progression' || page === 'inquiry-sources') return effectiveRole === 'admin' || effectiveRole === 'manager';
   return true;
 }
 
@@ -365,6 +366,7 @@ function App() {
       case 'dashboard': return <DashboardPage appUser={effectiveUser} intake={intake} stages={stages} courses={courses} targets={targets} refreshTargets={() => fetchTargets(year, month)} selectedCourseId={selectedCourseId} onCourseFilter={setSelectedCourseId} branches={branches} personalSelectedLocation={personalSelectedLocation} onPersonalLocationFilter={setPersonalSelectedLocation} />;
       case 'team':      return <TeamPage      intake={intake} stages={stages} courses={courses} targets={targets} branches={branches} refreshTargets={() => fetchTargets(year, month)} teamSelectedCourseId={teamSelectedCourseId} onTeamCourseFilter={setTeamSelectedCourseId} teamSelectedEmail={teamSelectedEmail} onTeamMemberFilter={(email) => { setTeamSelectedEmail(email); setTeamSelectedCourseId(null); setTeamSelectedPillar(null); }} teamSelectedPillar={teamSelectedPillar} onTeamPillarFilter={setTeamSelectedPillar} teamSelectedLocation={teamSelectedLocation} onTeamLocationFilter={setTeamSelectedLocation} />;
       case 'progression': return <ProgressionReportPage appUser={appUser} courses={courses} stages={stages} targets={targets} branches={branches} intake={intake} />;
+      case 'inquiry-sources': return <InquirySourcesPage appUser={appUser} />;
       case 'admin':
         return appUser.role === 'admin'
           ? <AdminPage appUser={appUser} courses={courses} refreshAppUser={refreshAppUser} />

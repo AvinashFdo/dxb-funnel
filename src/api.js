@@ -145,6 +145,20 @@ export const getSnapshots = ({ email, startDate, endDate, intake } = {}) => {
   return api.get(`/snapshots${params.length ? `?${params.join('&')}` : ''}`).then(r => r.data);
 };
 
+// ── HubSpot Inquiries (DEV ONLY) ─────────────────────────────────────────────
+
+// All three params optional — omitting all of them (the InquirySourcesPage KPI-card layer's
+// current usage) returns the full dataset, unfiltered; date-range/course filtering happens at
+// VIEW time via these params, not at sync time. Same optional-params-object shape as
+// getSnapshots above.
+export const getHubspotInquiries = ({ from, to, course } = {}) => {
+  const params = [];
+  if (from)   params.push(`from=${encodeURIComponent(from)}`);
+  if (to)     params.push(`to=${encodeURIComponent(to)}`);
+  if (course) params.push(`course=${encodeURIComponent(course)}`);
+  return api.get(`/hubspot-inquiries${params.length ? `?${params.join('&')}` : ''}`).then(r => r.data);
+};
+
 // ── Weekly Progression Report ───────────────────────────────────────────────
 
 // Manual-trigger for AdminPage's "Send Now" button — calls the same
