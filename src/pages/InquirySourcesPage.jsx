@@ -59,12 +59,19 @@ function normalizeName(name) {
 
 // Pragmatic escape hatch for a SPECIFIC, already-confirmed spelling mismatch between HubSpot
 // and funnel-users — NOT general fuzzy/typo-tolerant matching. Keys and values are already in
-// normalizeName's output format (lowercase, trimmed, single-spaced). "Kumudu Abeyawardane"
-// (HubSpot) and "Kumudu Abeywardane" (funnel-users) are a confirmed one-letter transposition
-// referring to the same real person. If more spelling variants are discovered in prod later,
-// add them here the same way, one at a time — do not build Levenshtein/fuzzy matching for this.
+// normalizeName's output format (lowercase, trimmed, single-spaced). funnel-users' real,
+// confirmed name (verified directly against the prod database) is "Kumudu Abeyawardane" —
+// HubSpot's Owners API previously showed the OTHER spelling, "Kumudu Abeywardane", for at
+// least some of her contacts, which is why this alias exists at all. The alias MUST resolve
+// TOWARD the real funnel-users spelling, not away from it — an earlier version of this had the
+// direction backwards (mapped 'kumudu abeyawardane' -> 'kumudu abeywardane'), which normalized
+// every one of her contacts AWAY from the one spelling that actually matches
+// activeUserNameSet, making her show 0 rows in the By User table. Confirmed via direct HubSpot
+// investigation, not a bug in the rep-resolution/BD-vs-owner logic. If more spelling variants
+// are discovered in prod later, add them here the same way, one at a time — do not build
+// Levenshtein/fuzzy matching for this.
 const KNOWN_NAME_ALIASES = {
-  'kumudu abeyawardane': 'kumudu abeywardane',
+  'kumudu abeywardane': 'kumudu abeyawardane',
 };
 
 // Normalizes, then resolves through KNOWN_NAME_ALIASES if a match exists — this is the
@@ -296,6 +303,13 @@ export default function InquirySourcesPage({ appUser }) {
   // render, then having rows disappear once the real user list arrives.
   const activeUserNameSet = new Set((activeUsers || []).map(u => normalizeName(u.name)));
 
+  // Canonical key -> the REAL, authoritative funnel-users name (original casing/spelling) —
+  // used below to pick byUserRows' displayName off the real user record rather than off
+  // whichever raw HubSpot rep string happened to be encountered first. See byUserRows' own
+  // comment for why this matters (an alias-matched name showing an arbitrary HubSpot spelling
+  // instead of the real one, e.g. Kumudu's).
+  const activeUserNameToRealName = new Map((activeUsers || []).map(u => [normalizeName(u.name), u.name]));
+
   // Resolves each active user's coursesByBranch (branchId -> array of course-ID UUIDs) into a
   // flat Set of funnel-courses NAMES (abbreviations, e.g. "MSc PM") assigned to them across
   // every branch — a user is "assigned" to a course if they hold it at ANY location, mirroring
@@ -318,10 +332,14 @@ export default function InquirySourcesPage({ appUser }) {
   const byUserRows = (() => {
     // Grouped by resolveNormalizedName (not the raw rep string) — this is what makes "Kumudu
     // Abeyawardane" and "Kumudu Abeywardane" combine into ONE row instead of two, since both
-    // resolve to the same canonical key via KNOWN_NAME_ALIASES. The display name shown in the
-    // table is whichever raw rep spelling was seen FIRST for that key — arbitrary but stable
-    // per data snapshot; the two spellings are the same person, so which one displays doesn't
-    // change the meaning of the row.
+    // resolve to the same canonical key via KNOWN_NAME_ALIASES. `displayName` here is stored as
+    // whichever raw rep spelling was seen FIRST for that key — kept ONLY as a fallback label for
+    // the safety-net warning below (so an unmatched rep's warning shows the actual raw HubSpot
+    // string that failed to match, which is useful for debugging). It is NOT what actually gets
+    // shown in the table — see the final .map() below, which looks up the real funnel-users name
+    // via activeUserNameToRealName instead. Using the first-seen raw string as the real display
+    // name was a real bug: for an alias-matched rep (e.g. Kumudu), it showed whichever spelling
+    // HubSpot happened to record first, not necessarily her actual funnel-users name.
     const byRep = new Map();
     (data || []).forEach(item => {
       const key = resolveNormalizedName(item.rep || 'Unknown');
@@ -364,7 +382,11 @@ export default function InquirySourcesPage({ appUser }) {
             .filter(funnelName => funnelName && assignedCourses.has(funnelName))
         );
         const programs = matchedFunnelCourses.size;
-        return { rep: displayName, count, topSource, programs };
+        // Real, authoritative name from funnel-users (via activeUserNameToRealName), not the
+        // arbitrary first-seen raw HubSpot spelling stored in `displayName` above — every row
+        // here already passed the activeUserNameSet filter, so this lookup always hits.
+        const realName = activeUserNameToRealName.get(key) || displayName;
+        return { rep: realName, count, topSource, programs };
       })
       .sort((a, b) => b.count - a.count);
   })();
@@ -505,14 +527,32 @@ export default function InquirySourcesPage({ appUser }) {
               <div className="card-header"><span className="card-title">By Source</span></div>
               <div className="card-body">
                 <div className="funnel-chart">
+                  {/* Larger text, inline-overridden and scoped to just this page's usage (same
+                      approach as before — .funnel-label/.funnel-count are shared with
+                      DashboardPage.jsx's/TeamPage.jsx's own FunnelChart, so editing index.css
+                      directly would resize those too):
+                      - label: 11px -> 14px, AND width 140px -> 190px. The width bump is required,
+                        not cosmetic — measured via canvas.measureText() with the real DM Sans
+                        font at 14px, "Transferred from Colombo" (the longest real source name)
+                        is ~171px wide; 190px gives a real margin so it never truncates/wraps.
+                      - count: 12px -> 16px (stays the largest/boldest, same relationship as
+                        before), AND width 36px -> 44px — measured a 4-digit count ("1204", a
+                        real value seen earlier this session) at bold 16px DM Mono as ~35px wide,
+                        right at the old column's edge; 44px gives real margin.
+                      - percentage: 11px -> 14px, width left at 44px (short strings like "45.0%"
+                        fit comfortably at this size, no measured risk).
+                      - bar track: no explicit width of its own (flex:1 already shrinks it to
+                        whatever's left), given a minWidth floor via inline override so it can't
+                        disappear entirely on a narrow screen while still visibly shrinking to
+                        make room for the larger text columns, per instruction. */}
                   {sourceBreakdown.map(({ socialSource, count, pct }) => (
                     <div key={socialSource} className="funnel-row">
-                      <div className="funnel-label">{socialSource}</div>
-                      <div className="funnel-bar-track">
+                      <div className="funnel-label" style={{ fontSize: 14, width: 190 }}>{socialSource}</div>
+                      <div className="funnel-bar-track" style={{ minWidth: 60 }}>
                         <div className="funnel-bar-fill" style={{ width: `${pct}%`, background: SOURCE_COLORS[socialSource] || hashToReserveColor(socialSource) }} />
                       </div>
-                      <div className="funnel-count">{count}</div>
-                      <div style={{ fontSize: 11, color: 'var(--text3)', width: 44, textAlign: 'right', fontFamily: 'var(--mono)' }}>
+                      <div className="funnel-count" style={{ fontSize: 16, width: 44 }}>{count}</div>
+                      <div style={{ fontSize: 14, color: 'var(--text3)', width: 44, textAlign: 'right', fontFamily: 'var(--mono)' }}>
                         {pct.toFixed(1)}%
                       </div>
                     </div>
