@@ -68,8 +68,8 @@ mock-server.js               ← Local dev API (no AWS needed)
 
 ## Lambda Environment Variables
 ```
-USERS_TABLE=dxb-users
-DATA_TABLE=dxb-data
+USERS_TABLE=table-name
+DATA_TABLE=table-name
 ```
 
 ---
