@@ -149,6 +149,8 @@ function aggregateTeamData(teamEntries, activeEmails, teamSelectedLocation) {
 export default function TeamPage({ intake, stages, courses, targets, branches, teamSelectedCourseId, onTeamCourseFilter, teamSelectedEmail, onTeamMemberFilter, teamSelectedPillar, onTeamPillarFilter, teamSelectedLocation, onTeamLocationFilter }) {
   const { month, year } = intake;
   const isMobile = useIsMobile();
+  // Second, wider breakpoint — only used by the KPI row (6 cards need 3 columns below 1100px).
+  const isNarrow = useIsMobile(1100);
   const [teamEntries, setTeamEntries] = useState({});
   const [loading, setLoading]         = useState(true);
   const [users, setUsers]             = useState([]);
@@ -287,6 +289,11 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
     names.reduce((a, n) => a + stageTotal(n), 0);
 
   const totalTarget = filteredCourses.reduce((a, c) => a + getCourseTarget(c.id), 0);
+
+  // Team Forecast KPI card: same calcForecast() and the same per-course-round-then-sum shape as
+  // the Team Funnel's own Forecast row (its forecastTotalTeam IIFE, left untouched), over the
+  // same filteredCourses/filteredAgg the Enrolled card uses — so the card always equals that row.
+  const forecastTotal = filteredCourses.reduce((a, c) => a + calcForecast(filteredAgg[c.name] || {}), 0);
 
   const achColor = (pct) =>
     pct >= 100 ? 'var(--green)' : pct >= 70 ? 'var(--amber)' : 'var(--red)';
@@ -586,7 +593,7 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
 
       <div className="page-body" style={{ padding: isMobile ? '16px' : '28px 32px' }}>
         {/* KPIs */}
-        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(5, 1fr)', gap: isMobile ? 10 : 14, marginBottom: 22 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : isNarrow ? 'repeat(3, 1fr)' : 'repeat(6, 1fr)', gap: isMobile ? 10 : 14, marginBottom: 22 }}>
           <div className="kpi-card">
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
               <div className="kpi-label">{kpiPrefix}Inquiries</div>
@@ -650,6 +657,28 @@ export default function TeamPage({ intake, stages, courses, targets, branches, t
               </div>
               <div style={{ fontSize: 10, color: 'var(--text3)', fontWeight: 500, display: 'flex', justifyContent: 'space-between' }}>
                 <span>{totalTarget > 0 ? `${Math.round((stageTotal('Enrolled') / totalTarget) * 100)}% of target` : 'No target set'}</span>
+                <span>Target: {totalTarget}</span>
+              </div>
+            </div>
+          </div>
+          <div className="kpi-card" style={isMobile ? { gridColumn: 'span 2' } : undefined}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 12 }}>
+              <div className="kpi-label">{kpiPrefix}Forecast</div>
+              <div style={{ color: '#0d9488', opacity: 0.8 }}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
+              </div>
+            </div>
+            <div className="kpi-value" style={{ color: '#0d9488' }}>{forecastTotal}</div>
+            <div style={{ marginTop: 8 }}>
+              <div style={{ height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden', marginBottom: 4 }}>
+                <div style={{
+                  height: '100%', borderRadius: 2, background: '#0d9488',
+                  width: `${Math.min(100, totalTarget > 0 ? (forecastTotal / totalTarget) * 100 : 0)}%`,
+                  transition: 'width 0.4s ease',
+                }} />
+              </div>
+              <div style={{ fontSize: 10, color: 'var(--text3)', fontWeight: 500, display: 'flex', justifyContent: 'space-between' }}>
+                <span>{totalTarget > 0 ? `${Math.round((forecastTotal / totalTarget) * 100)}% of target` : 'No target set'}</span>
                 <span>Target: {totalTarget}</span>
               </div>
             </div>

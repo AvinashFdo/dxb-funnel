@@ -450,6 +450,8 @@ function PillarPanel({ getStageMap, accessibleCourses, targets, isMobile }) {
 export default function DashboardPage({ appUser, intake, stages, courses, targets, selectedCourseId, onCourseFilter, branches, personalSelectedLocation, onPersonalLocationFilter }) {
   const { month, year } = intake;
   const isMobile = useIsMobile();
+  // Second, wider breakpoint — only used by the KPI row (6 cards need 3 columns below 1100px).
+  const isNarrow = useIsMobile(1100);
   const [data, setData]       = useState(emptyData());
   const [loading, setLoading] = useState(true);
   const dataRequestId = useRef(0);
@@ -557,6 +559,11 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
     const t = (myTargets || []).find(t => t.courseId === c.id);
     return a + (t?.target || 0);
   }, 0);
+
+  // Forecast KPI card: same calcForecast() and the same per-course-round-then-sum shape as
+  // FunnelChart's own forecastTotal, over the same accessibleCourses the Enrolled card uses —
+  // so the card always equals the funnel's Forecast row for the same filters.
+  const forecastTotal = accessibleCourses.reduce((a, c) => a + calcForecast(getCourseStageMap(c.name)), 0);
 
   useEffect(() => {
     const handler = () => {
@@ -677,7 +684,7 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
 
       <div className="page-body" style={{ padding: isMobile ? '16px' : '28px 32px' }}>
         {/* KPI row */}
-        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(5, 1fr)', gap: isMobile ? 10 : 14, marginBottom: 22 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : isNarrow ? 'repeat(3, 1fr)' : 'repeat(6, 1fr)', gap: isMobile ? 10 : 14, marginBottom: 22 }}>
           <KpiCard
             icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>}
             value={stageTotal('Inquiry')}
@@ -710,6 +717,14 @@ export default function DashboardPage({ appUser, intake, stages, courses, target
             value={stageTotal('Enrolled')}
             label="Enrolled"
             color={stageColorByName('Enrolled', stages)}
+            target={totalTarget}
+            style={isMobile ? { gridColumn: 'span 2' } : undefined}
+          />
+          <KpiCard
+            icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>}
+            value={forecastTotal}
+            label="Forecast"
+            color={stageColorByName('Forecast', stages)}
             target={totalTarget}
             style={isMobile ? { gridColumn: 'span 2' } : undefined}
           />
